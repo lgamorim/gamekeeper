@@ -161,7 +161,8 @@ public sealed class ApplicationGuardTests
         Assert.Equal(string.Empty, _error.ToString());
     }
 
-    private Application CreateApplication() => new(_synchronizer, _fileSystem, _output, _error);
+    private Application CreateApplication() =>
+        new(_synchronizer, _fileSystem, Substitute.For<IProfileStore>(), _output, _error);
 
     /// <summary>
     /// A preview result describing <paramref name="deletions"/> deletions out of

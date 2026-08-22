@@ -477,4 +477,216 @@ public sealed class CommandLineParserTests
         Assert.True(result.DryRun);
         Assert.False(result.HasError);
     }
+
+    [Fact]
+    public void Should_NotUseProfiles_When_FoldersGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([@"C:\game", @"C:\cloud"]);
+
+        Assert.False(result.UsesProfiles);
+        Assert.Null(result.ProfileName);
+        Assert.False(result.RunAllProfiles);
+    }
+
+    [Theory]
+    [InlineData("--profile", "Skyrim")]
+    [InlineData("-p", "Skyrim")]
+    [InlineData("--profile=Skyrim")]
+    public void Should_SelectProfile_When_ProfileOptionGiven(params string[] args)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.False(result.HasError);
+        Assert.Equal("Skyrim", result.ProfileName);
+        Assert.True(result.UsesProfiles);
+        Assert.Null(result.GameFolder);
+        Assert.Null(result.CloudFolder);
+    }
+
+    [Fact]
+    public void Should_SelectAllProfiles_When_AllFlagGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--all"]);
+
+        Assert.False(result.HasError);
+        Assert.True(result.RunAllProfiles);
+        Assert.True(result.UsesProfiles);
+    }
+
+    [Fact]
+    public void Should_AllowDryRun_When_ProfileGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--profile", "Skyrim", "--dry-run"]);
+
+        Assert.False(result.HasError);
+        Assert.Equal("Skyrim", result.ProfileName);
+        Assert.True(result.DryRun);
+    }
+
+    [Fact]
+    public void Should_AllowForce_When_ProfileGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--profile", "Skyrim", "--force"]);
+
+        Assert.False(result.HasError);
+        Assert.True(result.Force);
+        Assert.Equal("Skyrim", result.ProfileName);
+    }
+
+    [Fact]
+    public void Should_Fail_When_ProfileAndAllAreBothGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--profile", "Skyrim", "--all"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("either a profile name or --all", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("--profile", "Skyrim", @"C:\game", @"C:\cloud")]  // folder positionals
+    [InlineData("--all", "--game", @"C:\game")]                    // named folder option
+    [InlineData("--all", "--cloud", @"C:\cloud")]
+    [InlineData("--all", "--mode", "up")]                          // mode option
+    [InlineData("--all", "--exclude", "*.log")]                    // exclude option
+    [InlineData("--profile", "Skyrim", "--include", "*.sav")]      // include option
+    [InlineData("--all", "--delete")]                              // delete flag
+    [InlineData("--all", "--no-backup")]                           // backup flag
+    [InlineData("--profile", "Skyrim", "--keep-backups", "3")]     // backup count
+    [InlineData("--all", "--keep-backups", "3")]
+    public void Should_Fail_When_ProfileCombinedWithFolderOptions(params string[] args)
+    {
+        // A profile owns every per-pairing setting, so accepting one here would silently
+        // override whatever the profile said.
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.True(result.HasError);
+        Assert.Contains("Profile options cannot be combined with folder options", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_Fail_When_ProfileSpecifiedTwice()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--profile", "A", "--profile", "B"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("profile was specified more than once", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("--profile")]
+    [InlineData("-p")]
+    [InlineData("--profile=")]
+    [InlineData("--profile", "--all")]
+    public void Should_Fail_When_ProfileValueIsMissing(params string[] args)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.True(result.HasError);
+        Assert.Contains("Missing value for --profile", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_LeaveDataLocationsUnset_When_OptionsAbsent()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([@"C:\game", @"C:\cloud"]);
+
+        Assert.Null(result.ConfigPath);
+        Assert.Null(result.StateDirectory);
+    }
+
+    [Fact]
+    public void Should_CaptureConfigAndStateDirectory_When_GivenWithFolders()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            [@"C:\game", @"C:\cloud", "--config", @"D:\cfg.json", "--state-dir", @"D:\state"]);
+
+        Assert.False(result.HasError);
+        Assert.Equal(@"C:\game", result.GameFolder);
+        Assert.Equal(@"D:\cfg.json", result.ConfigPath);
+        Assert.Equal(@"D:\state", result.StateDirectory);
+    }
+
+    [Fact]
+    public void Should_CaptureConfig_When_GivenInline()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            [@"C:\game", @"C:\cloud", @"--config=D:\cfg.json"]);
+
+        Assert.Equal(@"D:\cfg.json", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Should_AllowDataLocationOptions_When_ProfileGiven()
+    {
+        // Unlike folder options, these are global: they say where the profile file itself
+        // lives, so they must be usable alongside --profile and --all.
+        CommandLineParseResult result = CommandLineParser.Parse(
+            ["--profile", "Skyrim", "--config", @"D:\cfg.json", "--state-dir", @"D:\state"]);
+
+        Assert.False(result.HasError);
+        Assert.Equal("Skyrim", result.ProfileName);
+        Assert.Equal(@"D:\cfg.json", result.ConfigPath);
+        Assert.Equal(@"D:\state", result.StateDirectory);
+    }
+
+    [Fact]
+    public void Should_AllowDataLocationOptions_When_AllGiven()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--all", "--config", @"D:\cfg.json"]);
+
+        Assert.False(result.HasError);
+        Assert.True(result.RunAllProfiles);
+        Assert.Equal(@"D:\cfg.json", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Should_Fail_When_ConfigSpecifiedTwice()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            [@"C:\game", @"C:\cloud", "--config", "a.json", "--config", "b.json"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("config path was specified more than once", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_Fail_When_StateDirectorySpecifiedTwice()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            [@"C:\game", @"C:\cloud", "--state-dir", "a", "--state-dir", "b"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("state directory was specified more than once", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("--config")]
+    [InlineData("--config=")]
+    public void Should_Fail_When_ConfigValueIsMissing(params string[] configArgs)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([@"C:\game", @"C:\cloud", .. configArgs]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("Missing value for --config", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_Fail_When_StateDirectoryValueIsMissing()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([@"C:\game", @"C:\cloud", "--state-dir"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains("Missing value for --state-dir", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_TreatShortConfigAsCloud_When_DashCGiven()
+    {
+        // --config deliberately has no short form: -c is the cloud folder.
+        CommandLineParseResult result = CommandLineParser.Parse(["-g", @"C:\game", "-c", @"C:\cloud"]);
+
+        Assert.False(result.HasError);
+        Assert.Equal(@"C:\cloud", result.CloudFolder);
+        Assert.Null(result.ConfigPath);
+    }
 }

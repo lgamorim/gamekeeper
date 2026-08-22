@@ -18,8 +18,13 @@ plan and scope: see `ROADMAP.md`.
   `test/GameKeeper.App.UnitTests/`.
 - Cross-milestone contracts: exit codes `0` success / `1` sync failed /
   `2` unusable command line; reserved on-disk names `.gamekeeper-backups`
-  (backup folder), `.gamekeeper-tmp` (staging suffix), and sync state under
-  `%LOCALAPPDATA%\GameKeeper\state`.
+  (backup folder), `.gamekeeper-tmp` (staging suffix), and the data
+  locations: a `GameKeeper-data` folder next to the exe opts into portable
+  mode (`config.json` + `state\` inside it), otherwise the profile config is
+  `%APPDATA%\GameKeeper\config.json` and sync state
+  `%LOCALAPPDATA%\GameKeeper\state`; the `config.json` schema (`profiles`
+  array with `name`/`game`/`cloud` + optional `mode`/`delete`/`backup`/
+  `keepBackups`/`include`/`exclude`, `%NAME%` tokens in `game`/`cloud`).
 - At the end of every milestone: update `README.md` so it always documents the
   feature surface that actually exists, and bump `<Version>` in
   `Directory.Build.props`.

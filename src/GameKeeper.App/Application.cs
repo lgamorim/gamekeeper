@@ -4,8 +4,9 @@ using GameKeeper.Core;
 namespace GameKeeper.App;
 
 /// <summary>
-/// The console host: parses command-line arguments, validates the folders, runs the sync, and
-/// reports the outcome. Kept free of static <c>Console</c> calls so it can be unit tested.
+/// The console host: parses command-line arguments, validates the folders (or looks up the
+/// requested profiles), runs the sync, and reports the outcome. Kept free of static
+/// <c>Console</c> calls so it can be unit tested.
 /// </summary>
 public sealed class Application
 {
@@ -20,26 +21,31 @@ public sealed class Application
 
     private readonly IFolderSynchronizer _synchronizer;
     private readonly IFileSystem _fileSystem;
+    private readonly IProfileStore _profileStore;
     private readonly TextWriter _output;
     private readonly TextWriter _error;
 
     /// <summary>Initializes a new instance.</summary>
     /// <param name="synchronizer">The engine that syncs the two folders.</param>
     /// <param name="fileSystem">The file system used to validate the supplied folders.</param>
+    /// <param name="profileStore">The store of saved sync profiles.</param>
     /// <param name="output">Where normal output is written.</param>
     /// <param name="error">Where error and usage messages are written.</param>
     public Application(
         IFolderSynchronizer synchronizer,
         IFileSystem fileSystem,
+        IProfileStore profileStore,
         TextWriter output,
         TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(synchronizer);
         ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(profileStore);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
         _synchronizer = synchronizer;
         _fileSystem = fileSystem;
+        _profileStore = profileStore;
         _output = output;
         _error = error;
     }
@@ -51,7 +57,19 @@ public sealed class Application
     {
         ArgumentNullException.ThrowIfNull(args);
 
-        CommandLineParseResult parsed = CommandLineParser.Parse(args);
+        return Run(CommandLineParser.Parse(args));
+    }
+
+    /// <summary>Runs the application for an already-parsed command line.</summary>
+    /// <param name="parsed">The parse outcome.</param>
+    /// <returns>The process exit code.</returns>
+    /// <remarks>
+    /// The composition root parses first so it can honour <c>--config</c> and <c>--state-dir</c>
+    /// when building the stores, then hands the result here rather than parsing a second time.
+    /// </remarks>
+    public int Run(CommandLineParseResult parsed)
+    {
+        ArgumentNullException.ThrowIfNull(parsed);
 
         if (parsed.HelpRequested)
         {
@@ -72,6 +90,11 @@ public sealed class Application
             return UsageExitCode;
         }
 
+        if (parsed.UsesProfiles)
+        {
+            return RunProfiles(parsed);
+        }
+
         var options = new SyncOptions
         {
             Mode = parsed.Mode,
@@ -83,9 +106,69 @@ public sealed class Application
             DryRun = parsed.DryRun,
         };
 
-        // A successful parse always resolves both folders (guaranteed by
+        // A successful, non-profile parse always resolves both folders (guaranteed by
         // CommandLineParseResult.Success), so neither is null at this point.
         return RunSync(parsed.GameFolder!, parsed.CloudFolder!, options, parsed.Force);
+    }
+
+    private int RunProfiles(CommandLineParseResult parsed)
+    {
+        IReadOnlyList<SyncProfile> profiles;
+        try
+        {
+            profiles = _profileStore.LoadAll();
+        }
+        catch (InvalidDataException ex)
+        {
+            _error.WriteLine(ex.Message);
+            return ErrorExitCode;
+        }
+
+        if (parsed.RunAllProfiles)
+        {
+            if (profiles.Count == 0)
+            {
+                _output.WriteLine("No profiles are configured.");
+                return SuccessExitCode;
+            }
+
+            // Every profile is attempted even after one fails - a locked save in one game is
+            // no reason to leave the others unsynced - and the worst outcome becomes the exit code.
+            int exitCode = SuccessExitCode;
+            foreach (SyncProfile profile in profiles)
+            {
+                exitCode = Math.Max(exitCode, RunProfile(profile, parsed));
+            }
+
+            return exitCode;
+        }
+
+        SyncProfile? match = profiles.FirstOrDefault(
+            p => string.Equals(p.Name, parsed.ProfileName, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            _error.WriteLine($"Profile not found: {parsed.ProfileName}");
+            return ErrorExitCode;
+        }
+
+        return RunProfile(match, parsed);
+    }
+
+    private int RunProfile(SyncProfile profile, CommandLineParseResult parsed)
+    {
+        // Printed before anything can go wrong, so whatever follows is attributable to it.
+        _output.WriteLine($"Profile '{profile.Name}':");
+        var options = new SyncOptions
+        {
+            Mode = profile.Mode,
+            PropagateDeletions = profile.PropagateDeletions,
+            CreateBackups = profile.CreateBackups,
+            KeepBackups = profile.KeepBackups,
+            IncludePatterns = profile.Include,
+            ExcludePatterns = profile.Exclude,
+            DryRun = parsed.DryRun,
+        };
+        return RunSync(profile.Game, profile.Cloud, options, parsed.Force);
     }
 
     private int RunSync(string gameFolder, string cloudFolder, SyncOptions options, bool force)
@@ -296,6 +379,8 @@ public sealed class Application
         writer.WriteLine("Usage:");
         writer.WriteLine("  GameKeeper <gameFolder> <cloudFolder> [--mode <both|up|down>]");
         writer.WriteLine("  GameKeeper --game <gameFolder> --cloud <cloudFolder> [--mode <both|up|down>]");
+        writer.WriteLine("  GameKeeper --profile <name> [--dry-run]");
+        writer.WriteLine("  GameKeeper --all [--dry-run]");
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  -g, --game <path>         The local game folder.");
@@ -312,8 +397,22 @@ public sealed class Application
         writer.WriteLine("  -x, --exclude <glob>      Skip paths matching the glob (repeatable), e.g.");
         writer.WriteLine("                            --exclude *.log. '*' and '?' are wildcards.");
         writer.WriteLine("  -n, --dry-run             Preview the actions without changing any files.");
+        writer.WriteLine("  -p, --profile <name>      Sync the named profile from the config file.");
+        writer.WriteLine("      --all                 Sync every profile in the config file.");
+        writer.WriteLine("      --config <path>       Use this profile config file instead of the default.");
+        writer.WriteLine("      --state-dir <path>    Keep sync state here instead of the default.");
         writer.WriteLine("      --version             Show the version, then exit.");
         writer.WriteLine("  -h, --help                Show this help.");
+        writer.WriteLine();
+        writer.WriteLine("Profiles are read from a JSON config file with a 'profiles' array; each has a");
+        writer.WriteLine("name, game, and cloud, and may set mode, delete, backup, keepBackups, include,");
+        writer.WriteLine("and exclude. Those settings come from the file, so a profile run cannot also");
+        writer.WriteLine("take the folder options above; only --dry-run, --force, --config and");
+        writer.WriteLine("--state-dir may accompany it.");
+        writer.WriteLine();
+        writer.WriteLine($"Config and sync state live in a '{DataLocations.PortableDirectoryName}' folder next to GameKeeper.exe");
+        writer.WriteLine("if you create one (portable mode); otherwise under %APPDATA%\\GameKeeper and");
+        writer.WriteLine("%LOCALAPPDATA%\\GameKeeper. --config and --state-dir override either location.");
         writer.WriteLine();
         writer.WriteLine("The folders may be given positionally or by option, in any order.");
         writer.WriteLine("The newer copy of each file wins. By default nothing is deleted, an edited");

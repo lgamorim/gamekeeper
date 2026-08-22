@@ -8,7 +8,9 @@ namespace GameKeeper.App;
 /// Parses the command line into a <see cref="CommandLineParseResult"/>. Supports the game and
 /// cloud folders as positional arguments, as named options (<c>--game</c>/<c>-g</c> and
 /// <c>--cloud</c>/<c>-c</c>, with either <c>--game value</c> or <c>--game=value</c> syntax),
-/// or a mix of the two, plus <c>--mode</c>/<c>-m</c> for the sync direction.
+/// or a mix of the two, plus <c>--mode</c>/<c>-m</c> for the sync direction. Alternatively a
+/// run names a configured profile (<c>--profile</c>/<c>-p</c>) or every profile (<c>--all</c>),
+/// in which case the folders and per-pairing settings come from the config file instead.
 /// </summary>
 public static class CommandLineParser
 {
@@ -20,10 +22,16 @@ public static class CommandLineParser
     private static readonly string[] IncludeNames = ["--include", "-i"];
     private static readonly string[] ExcludeNames = ["--exclude", "-x"];
     private static readonly string[] DryRunFlags = ["--dry-run", "-n"];
+    private static readonly string[] ProfileNames = ["--profile", "-p"];
+
+    // Long-form only: -c and -s would collide with --cloud and read ambiguously next to it.
+    private static readonly string[] ConfigNames = ["--config"];
+    private static readonly string[] StateDirectoryNames = ["--state-dir"];
     private const string VersionFlag = "--version";
     private const string DeleteFlag = "--delete";
     private const string NoBackupFlag = "--no-backup";
     private const string ForceFlag = "--force";
+    private const string AllFlag = "--all";
 
     /// <summary>Parses the supplied command-line arguments.</summary>
     /// <param name="args">The raw command-line arguments.</param>
@@ -52,6 +60,10 @@ public static class CommandLineParser
         int? keepBackups = null;
         bool force = false;
         bool dryRun = false;
+        bool runAllProfiles = false;
+        string? profileName = null;
+        string? configPath = null;
+        string? stateDirectory = null;
         var includePatterns = new List<string>();
         var excludePatterns = new List<string>();
         var positionals = new List<string>();
@@ -125,6 +137,52 @@ public static class CommandLineParser
             {
                 dryRun = true;
             }
+            else if (token.Equals(AllFlag, StringComparison.OrdinalIgnoreCase))
+            {
+                runAllProfiles = true;
+            }
+            else if (TryMatchOption(token, ProfileNames, out string? inlineProfile))
+            {
+                if (!TryResolveValue("--profile", inlineProfile, args, ref i, out string? value, out string? error))
+                {
+                    return CommandLineParseResult.Failure(error);
+                }
+
+                if (profileName is not null)
+                {
+                    return CommandLineParseResult.Failure("A profile was specified more than once.");
+                }
+
+                profileName = value;
+            }
+            else if (TryMatchOption(token, ConfigNames, out string? inlineConfig))
+            {
+                if (!TryResolveValue("--config", inlineConfig, args, ref i, out string? value, out string? error))
+                {
+                    return CommandLineParseResult.Failure(error);
+                }
+
+                if (configPath is not null)
+                {
+                    return CommandLineParseResult.Failure("The config path was specified more than once.");
+                }
+
+                configPath = value;
+            }
+            else if (TryMatchOption(token, StateDirectoryNames, out string? inlineState))
+            {
+                if (!TryResolveValue("--state-dir", inlineState, args, ref i, out string? value, out string? error))
+                {
+                    return CommandLineParseResult.Failure(error);
+                }
+
+                if (stateDirectory is not null)
+                {
+                    return CommandLineParseResult.Failure("The state directory was specified more than once.");
+                }
+
+                stateDirectory = value;
+            }
             else if (TryMatchOption(token, IncludeNames, out string? inlineInclude))
             {
                 if (!TryResolveValue("--include", inlineInclude, args, ref i, out string? value, out string? error))
@@ -175,6 +233,32 @@ public static class CommandLineParser
             }
         }
 
+        // Running by profile draws the folders and every per-pairing setting from the config
+        // file, so none of those may be given here as well - accepting one would silently
+        // override what the profile says. Only the preview, the guard override, and the
+        // data-location options, which describe the run rather than the pairing, may accompany it.
+        if (profileName is not null || runAllProfiles)
+        {
+            if (profileName is not null && runAllProfiles)
+            {
+                return CommandLineParseResult.Failure("Specify either a profile name or --all, not both.");
+            }
+
+            if (game is not null || cloud is not null || positionals.Count > 0 || mode is not null
+                || propagateDeletions || !createBackups || includePatterns.Count > 0 || excludePatterns.Count > 0
+                || keepBackups is not null)
+            {
+                return CommandLineParseResult.Failure("Profile options cannot be combined with folder options.");
+            }
+
+            return CommandLineParseResult.Profile(profileName, runAllProfiles, dryRun) with
+            {
+                Force = force,
+                ConfigPath = configPath,
+                StateDirectory = stateDirectory,
+            };
+        }
+
         // These options ride alongside the folder pairing, so they are attached once here
         // rather than threaded through the factory method.
         return Resolve(game, cloud, mode, propagateDeletions, positionals) with
@@ -185,6 +269,8 @@ public static class CommandLineParser
             DryRun = dryRun,
             IncludePatterns = includePatterns,
             ExcludePatterns = excludePatterns,
+            ConfigPath = configPath,
+            StateDirectory = stateDirectory,
         };
     }
 

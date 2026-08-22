@@ -11,6 +11,7 @@ public sealed class ApplicationTests
     private const string CloudRoot = @"C:\cloud";
 
     private readonly IFolderSynchronizer _synchronizer = Substitute.For<IFolderSynchronizer>();
+    private readonly IProfileStore _profileStore = Substitute.For<IProfileStore>();
     private readonly MockFileSystem _fileSystem = new();
     private readonly StringWriter _output = new();
     private readonly StringWriter _error = new();
@@ -22,30 +23,35 @@ public sealed class ApplicationTests
             .Returns(new SyncResult([]));
     }
 
-    private Application CreateApplication() => new(_synchronizer, _fileSystem, _output, _error);
+    private Application CreateApplication() =>
+        new(_synchronizer, _fileSystem, _profileStore, _output, _error);
 
     [Fact]
     public void Should_Throw_When_SynchronizerIsNull()
     {
-        Assert.Throws<ArgumentNullException>(() => new Application(null!, _fileSystem, _output, _error));
+        Assert.Throws<ArgumentNullException>(
+            () => new Application(null!, _fileSystem, _profileStore, _output, _error));
     }
 
     [Fact]
     public void Should_Throw_When_FileSystemIsNull()
     {
-        Assert.Throws<ArgumentNullException>(() => new Application(_synchronizer, null!, _output, _error));
+        Assert.Throws<ArgumentNullException>(
+            () => new Application(_synchronizer, null!, _profileStore, _output, _error));
     }
 
     [Fact]
     public void Should_Throw_When_OutputIsNull()
     {
-        Assert.Throws<ArgumentNullException>(() => new Application(_synchronizer, _fileSystem, null!, _error));
+        Assert.Throws<ArgumentNullException>(
+            () => new Application(_synchronizer, _fileSystem, _profileStore, null!, _error));
     }
 
     [Fact]
     public void Should_Throw_When_ErrorIsNull()
     {
-        Assert.Throws<ArgumentNullException>(() => new Application(_synchronizer, _fileSystem, _output, null!));
+        Assert.Throws<ArgumentNullException>(
+            () => new Application(_synchronizer, _fileSystem, _profileStore, _output, null!));
     }
 
     [Fact]
@@ -53,7 +59,29 @@ public sealed class ApplicationTests
     {
         Application application = CreateApplication();
 
-        Assert.Throws<ArgumentNullException>(() => application.Run(null!));
+        Assert.Throws<ArgumentNullException>(() => application.Run((string[])null!));
+    }
+
+    [Fact]
+    public void Should_Throw_When_ParseResultIsNull()
+    {
+        Application application = CreateApplication();
+
+        Assert.Throws<ArgumentNullException>(() => application.Run((CommandLineParseResult)null!));
+    }
+
+    [Fact]
+    public void Should_RunTheParsedCommandLine_When_GivenAParseResult()
+    {
+        // The composition root parses first (to honour --config/--state-dir) and hands the
+        // result over; it must behave exactly like the raw-argument overload.
+        _fileSystem.AddDirectory(GameRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run(CommandLineParser.Parse([GameRoot, CloudRoot]));
+
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        _synchronizer.Received(1).Synchronize(GameRoot, CloudRoot, Arg.Any<SyncOptions>());
     }
 
     [Theory]

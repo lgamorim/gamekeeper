@@ -43,6 +43,18 @@ public sealed record CommandLineParseResult
     /// <summary>The glob patterns supplied via <c>--exclude</c>; empty if none.</summary>
     public IReadOnlyList<string> ExcludePatterns { get; init; } = [];
 
+    /// <summary>The profile requested via <c>--profile</c>, or <see langword="null"/>.</summary>
+    public string? ProfileName { get; init; }
+
+    /// <summary>Whether <c>--all</c> was supplied.</summary>
+    public bool RunAllProfiles { get; init; }
+
+    /// <summary>The config file path supplied via <c>--config</c>, or <see langword="null"/>.</summary>
+    public string? ConfigPath { get; init; }
+
+    /// <summary>The state directory supplied via <c>--state-dir</c>, or <see langword="null"/>.</summary>
+    public string? StateDirectory { get; init; }
+
     /// <summary>Whether a help flag was supplied.</summary>
     public bool HelpRequested { get; init; }
 
@@ -54,6 +66,9 @@ public sealed record CommandLineParseResult
 
     /// <summary>Whether parsing failed.</summary>
     public bool HasError => ErrorMessage is not null;
+
+    /// <summary>Whether the run targets configured profiles rather than explicit folders.</summary>
+    public bool UsesProfiles => ProfileName is not null || RunAllProfiles;
 
     /// <summary>Creates a result indicating that help was requested.</summary>
     public static CommandLineParseResult Help() =>
@@ -79,5 +94,14 @@ public sealed record CommandLineParseResult
             CloudFolder = cloudFolder,
             Mode = mode,
             PropagateDeletions = propagateDeletions,
+        };
+
+    /// <summary>Creates a result that runs one named profile, or every profile.</summary>
+    public static CommandLineParseResult Profile(string? profileName, bool runAllProfiles, bool dryRun) =>
+        new()
+        {
+            ProfileName = profileName,
+            RunAllProfiles = runAllProfiles,
+            DryRun = dryRun,
         };
 }

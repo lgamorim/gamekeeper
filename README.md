@@ -9,8 +9,9 @@ backed up first.
 > exists today: a working sync engine (newer-wins copying with a recorded
 > baseline) in two-way and one-way modes, opt-in deletion propagation,
 > conflict reporting, automatic backups with pruning, a mass-deletion guard,
-> include/exclude filters, and a full dry-run preview. Profiles and a config
-> file arrive in the next milestone.
+> include/exclude filters, a full dry-run preview, and named profiles in a
+> config file with portable-mode storage. Release engineering (stamped
+> builds, a tag-driven release) arrives in the next milestone.
 
 ## Why this exists
 
@@ -38,10 +39,13 @@ dotnet test
 ```
 GameKeeper <gameFolder> <cloudFolder> [--mode <both|up|down>] [--delete] [--dry-run]
 GameKeeper --game <gameFolder> --cloud <cloudFolder> [--mode <both|up|down>] [--delete] [--dry-run]
+GameKeeper --profile <name> [--dry-run]
+GameKeeper --all [--dry-run]
 ```
 
 The folders may be given positionally or by option (`--game value` or
-`--game=value` syntax), in any order.
+`--game=value` syntax), in any order — or a run can name a saved
+[profile](#profiles) instead.
 
 | Option | Description |
 | --- | --- |
@@ -55,6 +59,10 @@ The folders may be given positionally or by option (`--game value` or
 | `-i, --include <glob>` | Sync only paths matching the glob (repeatable). Applies to files; folders follow `--exclude`. |
 | `-x, --exclude <glob>` | Skip paths matching the glob (repeatable), e.g. `--exclude *.log`. |
 | `-n, --dry-run` | Preview the actions without changing any files. |
+| `-p, --profile <name>` | Sync the named profile from the config file. |
+| `--all` | Sync every profile in the config file. |
+| `--config <path>` | Use this profile config file instead of the default. |
+| `--state-dir <path>` | Keep sync state here instead of the default. |
 | `--version` | Show the version, then exit. |
 | `-h, --help` | Show this help. |
 
@@ -116,7 +124,125 @@ The folders may be given positionally or by option (`--game value` or
 - One-way modes never write the source side; files they refuse to update are
   reported as skipped.
 - The game folder must exist; a missing cloud folder is created on first use.
-- Each folder pair's baseline is stored under `%LOCALAPPDATA%\GameKeeper\state`.
+
+## Profiles
+
+If you sync the same folders regularly — or several different games — save
+each pairing as a named **profile** and run it without retyping paths.
+Profiles live in a JSON config file (see
+[Where GameKeeper keeps its own files](#where-gamekeeper-keeps-its-own-files)).
+It holds a `profiles` array; each profile needs a `name`, a `game` folder, and
+a `cloud` folder, and may also set `mode` (`both`, `up`, or `down`), `delete`,
+`backup`, `keepBackups`, `include`, and `exclude` — each defaulting to what the
+matching command-line option defaults to:
+
+```json
+{
+  "profiles": [
+    {
+      "name": "Witcher3",
+      "game": "C:\\Games\\Witcher3\\saves",
+      "cloud": "C:\\Users\\me\\OneDrive\\GameSaves\\Witcher3",
+      "mode": "both",
+      "keepBackups": 5,
+      "include": [ "*.sav" ],
+      "exclude": [ "*.log" ]
+    },
+    {
+      "name": "Skyrim",
+      "game": "%USERPROFILE%\\Documents\\My Games\\Skyrim\\Saves",
+      "cloud": "%OneDrive%\\GameSaves\\Skyrim"
+    }
+  ]
+}
+```
+
+Property names are matched case-insensitively, and comments and trailing
+commas are tolerated, so the file is forgiving to hand-edit.
+
+### Paths that work on any machine
+
+The `game` and `cloud` paths may use `%NAME%` tokens, which are replaced with
+that machine's environment variables when the profile is read. This is what
+lets a single config file be shared between computers:
+`C:\Users\me\OneDrive\...` names one PC's version of a folder, while
+`%OneDrive%\...` names the same folder on all of them.
+
+| Token | Typically |
+| --- | --- |
+| `%OneDrive%` | Your OneDrive folder, wherever it lives |
+| `%USERPROFILE%` | `C:\Users\<you>` — the parent of `Documents`, where many games save |
+| `%APPDATA%` | `C:\Users\<you>\AppData\Roaming` |
+| `%LOCALAPPDATA%` | `C:\Users\<you>\AppData\Local` |
+
+Any environment variable works, not just these, and names are
+case-insensitive. If a token isn't set on the machine you're running from,
+GameKeeper stops and names it rather than carrying on — otherwise the path
+would be taken literally and you'd end up syncing into a folder actually
+called `%OneDrive%`. Tokens are expanded in `game` and `cloud` only; `include`
+and `exclude` are patterns rather than locations, so a `%` in one is matched
+literally.
+
+### Running profiles
+
+```
+GameKeeper --profile Witcher3
+GameKeeper --all
+```
+
+Profile names match case-insensitively. `--all` runs every profile in file
+order, printing a `Profile 'Name':` header before each summary; one profile
+failing (a locked save, say) doesn't stop the rest, and the exit code is the
+worst of the lot.
+
+Profile runs take all their settings from the config file, so they can't be
+combined with the options that describe one pairing — `--game`, `--cloud`,
+`--mode`, `--delete`, `--no-backup`, `--keep-backups`, `--include`, or
+`--exclude`. Four options still apply alongside a profile: `--dry-run` to
+preview what it (or `--all`) would do, `--force` to get past the mass-deletion
+guard, and `--config` / `--state-dir` to say where GameKeeper's own files live.
+
+## Where GameKeeper keeps its own files
+
+GameKeeper stores two things of its own: your **profile config** and the
+**sync state** (the record of what it saw last run, which is what lets it tell
+a new file from a deleted one). Backups are not included here — those live
+inside the synced folders themselves, as described above.
+
+**Portable mode.** Create a folder named `GameKeeper-data` next to
+`GameKeeper.exe` and GameKeeper keeps everything there:
+
+```
+GameKeeper.exe
+GameKeeper-data\
+  config.json
+  state\
+```
+
+This keeps a copy of the tool completely self-contained — drop the folder on
+a USB stick or another PC and it works unchanged — and puts the config
+somewhere you can actually find.
+
+**Default.** Without that folder, GameKeeper falls back to the per-user
+Windows locations:
+
+| What | Where |
+| --- | --- |
+| Profile config | `%APPDATA%\GameKeeper\config.json` |
+| Sync state | `%LOCALAPPDATA%\GameKeeper\state\` |
+
+**Explicit paths.** `--config <path>` and `--state-dir <path>` override either
+location independently and work in every mode, including alongside
+`--profile` and `--all`:
+
+```
+GameKeeper --profile Witcher3 --config "D:\GameKeeper\config.json"
+```
+
+Sync state is deliberately **machine-local**: it describes what this PC last
+saw, so it must not be shared between computers through the cloud folder. Put
+it on a shared drive and a fresh machine would read a baseline claiming files
+existed and wrongly conclude they had been deleted.
 
 ## Exit codes
 
