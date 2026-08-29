@@ -5,13 +5,13 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** beta — see the [roadmap](ROADMAP.md). The surface below is what
-> exists today: a working sync engine (newer-wins copying with a recorded
+> **Status:** release candidate — see the [roadmap](ROADMAP.md). The feature
+> surface is complete: a sync engine (newer-wins copying with a recorded
 > baseline) in two-way and one-way modes, opt-in deletion propagation,
 > conflict reporting, automatic backups with pruning, a mass-deletion guard,
-> include/exclude filters, a full dry-run preview, and named profiles in a
-> config file with portable-mode storage. Release engineering (stamped
-> builds, a tag-driven release) arrives in the next milestone.
+> include/exclude filters, a full dry-run preview, named profiles in a config
+> file with portable-mode storage, and stamped, tag-driven releases. A soak
+> period with real saves on two machines gates `1.0.0`.
 
 ## Why this exists
 
@@ -26,6 +26,14 @@ It has a second purpose: GameKeeper is a deliberate exercise in a structured,
 agentic coding workflow — a milestone [roadmap](ROADMAP.md), coding and
 workflow rules checked into the repo and enforced by the tooling, test-driven
 development, and one squash-merged feature branch per milestone.
+
+## Download
+
+Grab `GameKeeper.exe` from the latest
+[GitHub release](https://github.com/lgamorim/gamekeeper/releases). It is a
+self-contained win-x64 build: no installer and no .NET runtime required —
+put it anywhere and run it. `GameKeeper --version` prints the version and
+the commit it was built from.
 
 ## Build & test
 
@@ -63,7 +71,7 @@ The folders may be given positionally or by option (`--game value` or
 | `--all` | Sync every profile in the config file. |
 | `--config <path>` | Use this profile config file instead of the default. |
 | `--state-dir <path>` | Keep sync state here instead of the default. |
-| `--version` | Show the version, then exit. |
+| `--version` | Show the version and commit, then exit. |
 | `-h, --help` | Show this help. |
 
 ## How it syncs
@@ -244,10 +252,32 @@ saw, so it must not be shared between computers through the cloud folder. Put
 it on a shared drive and a fresh machine would read a baseline claiming files
 existed and wrongly conclude they had been deleted.
 
-## Exit codes
+## Stability
+
+From `1.0.0` these are a stable contract: they may gain additions in a minor
+release, but nothing already here changes meaning without a new major
+version. Until then — `1.0.0-rc.1` is the current release — they may still
+shift.
+
+**Command-line options.** Flag names, their short forms, and the values they
+accept.
+
+**Exit codes**, which are what a script should branch on:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success. |
-| `1` | The sync could not be attempted or completed. |
-| `2` | Unusable command line (bad arguments or `--help`). |
+| `0` | The sync completed. Also returned by `--version`. |
+| `1` | The sync could not be completed — a folder was missing, a file was locked, a profile was not found, or the mass-deletion guard refused the run. |
+| `2` | The command line was not usable. Also returned by `--help`. |
+
+**Config file.** The `profiles` array and its fields, the `%NAME%` token
+syntax in `game` and `cloud`, and the default locations GameKeeper looks in
+(see [Where GameKeeper keeps its own files](#where-gamekeeper-keeps-its-own-files)).
+
+**On-disk layout.** The `.gamekeeper-backups` folder and its
+`<name>.<timestamp>.bak` naming, so a backup written today can still be found
+and restored years later.
+
+Deliberately **not** part of the contract: the wording of the summary and
+messages GameKeeper prints. Those are meant to be read by a person, so they
+may be reworded — don't parse them. Use the exit code instead.

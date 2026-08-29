@@ -5,6 +5,8 @@ on:
     branches:
       - master
       - 'feature/**'
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 concurrency:
@@ -30,3 +32,79 @@ jobs:
 
       - name: Test
         run: dotnet test GameKeeper.slnx --configuration Release --no-build --verbosity normal
+
+  release:
+    # Produce a self-contained, single-file Windows executable. Runs on version tags
+    # (v*) to cut a release, and can be triggered manually to smoke-test the artifact.
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Publish self-contained executable
+        run: >
+          dotnet publish src/GameKeeper.App/GameKeeper.App.csproj
+          --configuration Release
+          --runtime win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          --output publish
+
+      # Ship the binary as GameKeeper.exe. Renaming is done here rather than via
+      # AssemblyName so the assembly/dll name is unaffected; the single-file
+      # apphost locates its bundle by its own path, so renaming it is safe.
+      - name: Rename executable
+        shell: bash
+        run: mv publish/GameKeeper.App.exe publish/GameKeeper.exe
+
+      # The release notes are the annotated tag's changelog-style body, so a
+      # lightweight tag - whose "notes" would silently fall back to the commit
+      # message - must not cut a release. Only needed on version-tag builds.
+      - name: Verify the tag is annotated
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" != "tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not annotated; release notes come from the tag body."
+            exit 1
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gamekeeper-win-x64
+          path: publish/GameKeeper.exe
+          if-no-files-found: error
+
+      - name: Attach executable to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+
+          # SemVer marks a pre-release with a '-' after the version core (1.0.0-rc.1).
+          # Flag those so a release candidate is not presented as the latest stable
+          # download. An array keeps the stable case from expanding to an empty argument.
+          extra=()
+          case "$version" in
+            *-*) extra+=(--prerelease) ;;
+          esac
+
+          # The title strips the leading 'v' so the heading reads "GameKeeper 1.0.0"
+          # beside the v1.0.0 tag. The notes are the annotated tag's body, which the
+          # checkout provides. The upload fallback only adds an asset, so it takes no title.
+          gh release create "${GITHUB_REF_NAME}" publish/GameKeeper.exe \
+            --title "GameKeeper ${version}" \
+            "${extra[@]}" \
+            --notes-from-tag --verify-tag \
+            || gh release upload "${GITHUB_REF_NAME}" publish/GameKeeper.exe --clobber

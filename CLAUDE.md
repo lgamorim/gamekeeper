@@ -28,3 +28,17 @@ plan and scope: see `ROADMAP.md`.
 - At the end of every milestone: update `README.md` so it always documents the
   feature surface that actually exists, and bump `<Version>` in
   `Directory.Build.props`.
+
+## Release ritual
+
+Releases are cut by pushing a `v<major>.<minor>.<patch>` tag, which triggers
+the CI release job. The release-prep change bumps `<Version>` in
+[Directory.Build.props](Directory.Build.props); after the squash-merge, the
+tag is created on the squash commit as an **annotated** tag whose body is an
+incremental changelog — only the milestones landed since the previous tag,
+never a cumulative recap. The release job uses that body as the GitHub
+Release notes (`--notes-from-tag`) and **fails on a lightweight tag**, so the
+version property, the tag name, and the tag body must always agree. The job
+marks a SemVer pre-release (`-` after the version core) as a GitHub
+pre-release, and `workflow_dispatch` rehearses the artifact without cutting
+a release.

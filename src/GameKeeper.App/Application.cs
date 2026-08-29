@@ -401,7 +401,7 @@ public sealed class Application
         writer.WriteLine("      --all                 Sync every profile in the config file.");
         writer.WriteLine("      --config <path>       Use this profile config file instead of the default.");
         writer.WriteLine("      --state-dir <path>    Keep sync state here instead of the default.");
-        writer.WriteLine("      --version             Show the version, then exit.");
+        writer.WriteLine("      --version             Show the version and commit, then exit.");
         writer.WriteLine("  -h, --help                Show this help.");
         writer.WriteLine();
         writer.WriteLine("Profiles are read from a JSON config file with a 'profiles' array; each has a");

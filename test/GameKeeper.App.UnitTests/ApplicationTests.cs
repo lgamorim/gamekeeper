@@ -63,6 +63,18 @@ public sealed class ApplicationTests
     }
 
     [Fact]
+    public void Should_SayTheVersionShowsTheCommit_When_HelpRequested()
+    {
+        // The build stamps the commit into the version, and the help must promise exactly
+        // what --version delivers.
+        Application application = CreateApplication();
+
+        application.Run(["--help"]);
+
+        Assert.Contains("Show the version and commit, then exit.", _output.ToString());
+    }
+
+    [Fact]
     public void Should_Throw_When_ParseResultIsNull()
     {
         Application application = CreateApplication();
