@@ -8,6 +8,11 @@ backed up first.
 Each milestone below is one `feature/` branch, squash-merged into `master` when
 complete, per this repo's workflow rules.
 
+> **Status:** all seven milestones are complete, and
+> [`1.0.0-rc.1`](https://github.com/lgamorim/gamekeeper/releases/tag/v1.0.0-rc.1)
+> is out and soaking. The list below is kept as written — it is the plan the
+> project was built against.
+
 ## Milestones
 
 1. **Scaffold + CLI surface** — solution layout (`src/`, `test/`, `.slnx`,
@@ -37,8 +42,9 @@ complete, per this repo's workflow rules.
 ## To 1.0.0
 
 A soak period using the RC for real game saves on two machines gates
-**`1.0.0`**. From `1.0.0`, the CLI options, exit codes, config schema, and
-on-disk backup layout become a stable contract.
+**`1.0.0`** — that is where the project stands now. From `1.0.0`, the CLI
+options, exit codes, config schema, and on-disk backup layout become a stable
+contract.
 
 ## Out of scope
 
