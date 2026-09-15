@@ -5,13 +5,13 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** release candidate — see the [roadmap](ROADMAP.md). The feature
-> surface is complete: a sync engine (newer-wins copying with a recorded
-> baseline) in two-way and one-way modes, opt-in deletion propagation,
-> conflict reporting, automatic backups with pruning, a mass-deletion guard,
-> include/exclude filters, a full dry-run preview, named profiles in a config
-> file with portable-mode storage, and stamped, tag-driven releases. A soak
-> period with real saves on two machines gates `1.0.0`.
+> **Status:** stable — `1.0.0`, after a soak with real Steam saves across
+> three machines. The full surface: a sync engine (newer-wins copying with a
+> recorded baseline) in two-way and one-way modes, opt-in deletion
+> propagation, conflict reporting, automatic backups with pruning, a
+> mass-deletion guard, include/exclude filters, a full dry-run preview, named
+> profiles in a config file with portable-mode storage, and stamped,
+> tag-driven releases. See the [roadmap](ROADMAP.md) for how it got here.
 
 ## Why this exists
 
@@ -254,10 +254,9 @@ existed and wrongly conclude they had been deleted.
 
 ## Stability
 
-From `1.0.0` these are a stable contract: they may gain additions in a minor
-release, but nothing already here changes meaning without a new major
-version. Until then — `1.0.0-rc.1` is the current release — they may still
-shift.
+From `1.0.0` — the current release — these are a stable contract: they may
+gain additions in a minor release, but nothing already here changes meaning
+without a new major version.
 
 **Command-line options.** Flag names, their short forms, and the values they
 accept.
