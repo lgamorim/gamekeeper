@@ -192,7 +192,9 @@ public sealed class Application
             // Propagating deletions is the only way this tool can destroy a save it was not
             // asked to touch, so preview the run first and refuse if it looks like a folder
             // went missing rather than the user tidying up. The preview changes nothing, so
-            // a refusal leaves no partial state behind.
+            // a refusal leaves no partial state behind. The real run is then held to the
+            // deletions the preview showed: should the folders change in between, it stops
+            // rather than deleting more than was checked.
             if (options.PropagateDeletions && !options.DryRun && !force)
             {
                 SyncResult preview = _synchronizer.Synchronize(
@@ -202,6 +204,8 @@ public sealed class Application
                     WriteMassDeletionRefusal(preview, gameFolder, cloudFolder);
                     return ErrorExitCode;
                 }
+
+                options = options with { DeletionLimit = DeletionsIn(preview) };
             }
 
             SyncResult result = _synchronizer.Synchronize(gameFolder, cloudFolder, options);
@@ -216,7 +220,7 @@ public sealed class Application
 
             return SuccessExitCode;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeletionLimitExceededException)
         {
             _error.WriteLine($"Sync failed: {ex.Message}");
             _error.WriteLine("No sync state was recorded, so it is safe to run again once the "
@@ -245,14 +249,14 @@ public sealed class Application
     private static bool IsMassDeletion(SyncResult result)
     {
         int deletions = DeletionsIn(result);
-        return deletions >= MassDeleteFloor && deletions > result.Files.Count * MassDeleteShare;
+        return deletions >= MassDeleteFloor && deletions > result.TrackedFiles * MassDeleteShare;
     }
 
     private void WriteMassDeletionRefusal(SyncResult preview, string gameFolder, string cloudFolder)
     {
         _error.WriteLine(
             $"Refused: this run would delete {DeletionsIn(preview)} of the "
-            + $"{preview.Files.Count} files GameKeeper is tracking.");
+            + $"{preview.TrackedFiles} files GameKeeper is tracking.");
         _error.WriteLine();
         _error.WriteLine("That usually means a folder is not where GameKeeper expects it - the game was");
         _error.WriteLine("reinstalled, a drive letter changed, or your cloud folder has not finished");
@@ -267,7 +271,7 @@ public sealed class Application
         _output.WriteLine();
         _output.WriteLine(
             $"Warning: a real run would be refused, because {DeletionsIn(preview)} of the "
-            + $"{preview.Files.Count} tracked files would be deleted.");
+            + $"{preview.TrackedFiles} tracked files would be deleted.");
         _output.WriteLine("Re-run with --force if that is genuinely what you want.");
     }
 
@@ -321,11 +325,11 @@ public sealed class Application
 
         WriteSection("Deleted from cloud:", result, f => f.Action == SyncAction.DeletedFromSecond);
         WriteSection("Deleted from game:", result, f => f.Action == SyncAction.DeletedFromFirst);
-        WriteConflicts(result);
+        WriteConflicts(result, mode);
 
         if (dryRun && mode != SyncMode.Bidirectional)
         {
-            WriteSection("Skipped (one-way):", result, f => f.Action == SyncAction.Skipped);
+            WriteSection("Skipped (one-way):", result, f => f.Action == SyncAction.Skipped && !f.Conflict);
         }
     }
 
@@ -346,7 +350,7 @@ public sealed class Application
         }
     }
 
-    private void WriteConflicts(SyncResult result)
+    private void WriteConflicts(SyncResult result, SyncMode mode)
     {
         SyncedFile[] conflicts = [.. result.Files.Where(f => f.Conflict)];
         if (conflicts.Length == 0)
@@ -358,6 +362,19 @@ public sealed class Application
         _output.WriteLine("Conflicts:");
         foreach (SyncedFile conflict in conflicts)
         {
+            if (conflict.Action == SyncAction.Skipped)
+            {
+                // A one-way deletion withheld because the destination was edited: nothing was
+                // copied, so the kept copy is the destination's, and the user who deleted the
+                // file needs to hear that the deletion did not happen.
+                (string kept, string deletedFrom) = mode == SyncMode.FirstToSecond
+                    ? ("cloud", "game")
+                    : ("game", "cloud");
+                _output.WriteLine(
+                    $"  {conflict.RelativePath} (kept the edited {kept} copy; its deletion from the {deletedFrom} was not applied)");
+                continue;
+            }
+
             // The copy that lost is on the side the file was copied *to*; naming the survivor
             // says which copy remains.
             string winner = conflict.Action == SyncAction.CopiedToSecond ? "game" : "cloud";
@@ -415,8 +432,9 @@ public sealed class Application
         writer.WriteLine("%LOCALAPPDATA%\\GameKeeper. --config and --state-dir override either location.");
         writer.WriteLine();
         writer.WriteLine("The folders may be given positionally or by option, in any order.");
-        writer.WriteLine("The newer copy of each file wins. By default nothing is deleted, an edited");
-        writer.WriteLine("file always survives a deletion, and anything overwritten in a conflict or");
-        writer.WriteLine("deleted is first copied into a '.gamekeeper-backups' folder.");
+        writer.WriteLine("A copy changed since the last sync wins; when both changed, the newer one");
+        writer.WriteLine("does. By default nothing is deleted, an edited file always survives a");
+        writer.WriteLine("deletion, and anything overwritten in a conflict or deleted is first copied");
+        writer.WriteLine("into a '.gamekeeper-backups' folder.");
     }
 }

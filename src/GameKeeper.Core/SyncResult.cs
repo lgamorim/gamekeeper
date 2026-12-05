@@ -16,6 +16,12 @@ public sealed class SyncResult
     /// <summary>The per-file outcomes, in case-insensitive path order.</summary>
     public IReadOnlyList<SyncedFile> Files { get; }
 
+    /// <summary>
+    /// How many of the run's files the previous run's baseline was tracking. New files are not
+    /// counted, so this is the measure a share of deletions is judged against.
+    /// </summary>
+    public int TrackedFiles { get; init; }
+
     /// <summary>How many files were copied into the second folder.</summary>
     public int CopiedToSecond => Files.Count(f => f.Action == SyncAction.CopiedToSecond);
 

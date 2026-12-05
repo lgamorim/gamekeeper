@@ -161,6 +161,88 @@ public sealed class ApplicationGuardTests
         Assert.Equal(string.Empty, _error.ToString());
     }
 
+    [Fact]
+    public void Should_Refuse_When_NewFilesWouldOtherwiseHideTheMassDeletion()
+    {
+        // A reinstalled game: every tracked save is gone and fresh files took their place. The
+        // new files were never tracked, so they cannot dilute the share being deleted.
+        var preview = new SyncResult(
+        [
+            .. Enumerable.Range(0, 4).Select(i => new SyncedFile($"gone{i}.sav", SyncAction.DeletedFromSecond)),
+            .. Enumerable.Range(0, 5).Select(i => new SyncedFile($"fresh{i}.sav", SyncAction.CopiedToSecond)),
+        ])
+        { TrackedFiles = 4 };
+        SetupPreview(preview);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, "--delete"]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains("delete 4 of the 4 files", _error.ToString());
+        AssertNothingWasSynchronizedForReal();
+    }
+
+    [Fact]
+    public void Should_LimitTheRealRunToThePreviewedDeletions_When_TheGuardPasses()
+    {
+        SetupPreview(Preview(deletions: 1, untouched: 4));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--delete"]);
+
+        _synchronizer.Received(1).Synchronize(
+            GameRoot, CloudRoot, Arg.Is<SyncOptions>(o => !o.DryRun && o.DeletionLimit == 1));
+    }
+
+    [Fact]
+    public void Should_NotLimitTheRun_When_ForceIsGiven()
+    {
+        SetupPreview(Preview(deletions: 50, untouched: 0));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--delete", "--force"]);
+
+        _synchronizer.Received(1).Synchronize(
+            GameRoot, CloudRoot, Arg.Is<SyncOptions>(o => !o.DryRun && o.DeletionLimit == null));
+    }
+
+    [Fact]
+    public void Should_FailSafely_When_TheRealRunWouldDeleteMoreThanThePreview()
+    {
+        SetupPreview(Preview(deletions: 1, untouched: 4));
+        _synchronizer
+            .Synchronize(GameRoot, CloudRoot, Arg.Is<SyncOptions>(o => !o.DryRun))
+            .Returns(_ => throw new DeletionLimitExceededException(1));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, "--delete"]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        string message = _error.ToString();
+        Assert.Contains("Sync failed", message);
+        Assert.Contains("changed", message);
+        Assert.Contains("safe to run again", message);
+    }
+
+    [Fact]
+    public void Should_CountOnlyTrackedFiles_When_WarningOnADryRun()
+    {
+        var preview = new SyncResult(
+        [
+            .. Enumerable.Range(0, 4).Select(i => new SyncedFile($"gone{i}.sav", SyncAction.DeletedFromSecond)),
+            .. Enumerable.Range(0, 5).Select(i => new SyncedFile($"fresh{i}.sav", SyncAction.CopiedToSecond)),
+        ])
+        { TrackedFiles = 4 };
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(preview);
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--delete", "--dry-run"]);
+
+        Assert.Contains("4 of the 4 tracked files", _output.ToString());
+    }
+
     private Application CreateApplication() =>
         new(_synchronizer, _fileSystem, Substitute.For<IProfileStore>(), _output, _error);
 
@@ -175,7 +257,8 @@ public sealed class ApplicationGuardTests
                 .Select(i => new SyncedFile($"gone{i}.sav", SyncAction.DeletedFromSecond)),
             .. Enumerable.Range(0, untouched)
                 .Select(i => new SyncedFile($"kept{i}.sav", SyncAction.None)),
-        ]);
+        ])
+        { TrackedFiles = deletions + untouched };
 
     // Both branches are configured explicitly: a test that forgot the real-pass branch would
     // otherwise silently get a default and could mask a wrong-path bug.

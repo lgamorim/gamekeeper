@@ -5,8 +5,9 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.0`, after a soak with real Steam saves across
-> three machines. The full surface: a sync engine (newer-wins copying with a
+> **Status:** stable — `1.0.1`. `1.0.0` shipped after a soak with real Steam
+> saves across three machines; `1.0.1` closes data-loss edge cases found in a
+> later code review. The full surface: a sync engine (change-wins copying with a
 > recorded baseline) in two-way and one-way modes, opt-in deletion
 > propagation, conflict reporting, automatic backups with pruning, a
 > mass-deletion guard, include/exclude filters, a full dry-run preview, named
@@ -77,16 +78,23 @@ The folders may be given positionally or by option (`--game value` or
 ## How it syncs
 
 - Files are compared by last write time and size against a baseline recorded
-  on the previous run; content is never read. Timestamps within two seconds of
-  each other count as the same moment, absorbing file-system rounding.
-- The newer copy wins. When both sides changed since the last sync, that
-  overwrite is reported as a conflict, naming the file and the side that
-  survived. On an exact timestamp tie with different sizes, the game folder's
-  copy wins.
+  on the previous run; content is never read. Each copy is compared with its
+  own recorded timestamp exactly, so even a quick same-size rewrite counts as
+  a change. Only when the game copy is compared with the cloud copy do
+  timestamps within two seconds count as the same moment, absorbing
+  file-system rounding.
+- A copy that changed since the last sync wins. When both sides changed, the
+  newer copy wins and the overwrite is reported as a conflict, naming the file
+  and the side that survived. On an exact timestamp tie with different sizes,
+  the game folder's copy wins. A change that leaves a copy older than the one
+  it replaces — restoring an old save, say — still wins, so the restore
+  reaches the other side, but the newer copy is backed up first and the file
+  is reported as a conflict.
 - By default nothing is deleted: a file missing on one side is copied back
   from the other. With `--delete`, a file removed on one side (since the last
   recorded sync) is deleted from the other side too — but an edit always
-  outlives a delete, and one-way modes only ever delete from the destination.
+  outlives a delete, and one-way modes only ever delete from the destination,
+  never a destination copy edited since the last sync.
 - Every deleted file is named in the run's output, not just counted.
 - Empty folders present on one side are recreated on the other, so the two
   structures match exactly.
@@ -116,21 +124,27 @@ The folders may be given positionally or by option (`--game value` or
   saved to a `.gamekeeper-backups` folder at its own root, named
   `<name>.<timestamp>.bak`. The timestamp is the file's own last-modified
   time in UTC (`yyyyMMddHHmmss`), not the moment of the backup, so a backup
-  written today can still be found and restored years later. This folder and
-  naming are part of the on-disk contract.
+  written today can still be found and restored years later; if a different
+  version of the file already holds that name, the next free second is used.
+  This folder and naming are part of the on-disk contract.
 - After each backup, only the newest 10 backups per file are kept (tune with
-  `--keep-backups`; `0` keeps all). Only files matching GameKeeper's own
-  backup naming are ever pruned — the folder is otherwise yours.
+  `--keep-backups`; `0` keeps all), and the backup just written is always one
+  of them. Only files matching GameKeeper's own backup naming are ever
+  pruned — the folder is otherwise yours.
 - The backups folder is never synced.
 - A `--delete` run is previewed first (so it scans twice) and refused before
   anything changes when it would delete at least 3 and more than half of the
-  tracked files — the signature of a reinstalled game, a changed drive
-  letter, or a half-downloaded cloud folder. `--force` proceeds anyway.
+  files the last sync was tracking — new files don't count — the signature of
+  a reinstalled game, a changed drive letter, or a half-downloaded cloud
+  folder. `--force` proceeds anyway. Without `--force`, the real run may
+  delete no more than the preview found: if the folders change in between, it
+  stops before deleting anything extra, records nothing, and exits with `1`.
 - Copies are staged next to the destination and swapped in with the source's
   timestamp already applied, so an interrupted run leaves either the old file
   or the new one — never a truncated hybrid — and rerunning is always safe.
 - One-way modes never write the source side; files they refuse to update are
-  reported as skipped.
+  reported as skipped. When the destination copy also changed since the last
+  sync, overwriting it is a conflict like any other: it is backed up first.
 - The game folder must exist; a missing cloud folder is created on first use.
 
 ## Profiles
@@ -254,7 +268,7 @@ existed and wrongly conclude they had been deleted.
 
 ## Stability
 
-From `1.0.0` — the current release — these are a stable contract: they may
+From `1.0.0` these are a stable contract: they may
 gain additions in a minor release, but nothing already here changes meaning
 without a new major version.
 

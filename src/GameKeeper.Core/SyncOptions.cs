@@ -64,6 +64,13 @@ public sealed record SyncOptions
     public bool DryRun { get; init; }
 
     /// <summary>
+    /// The most files the run may delete, or <see langword="null"/> for no limit (the default).
+    /// A run that would delete more stops with <see cref="DeletionLimitExceededException"/>
+    /// before the first deletion beyond the limit; nothing is recorded, so it can be rerun.
+    /// </summary>
+    public int? DeletionLimit { get; init; }
+
+    /// <summary>
     /// How far apart two last-write timestamps may be (inclusive) while still counting as the
     /// same moment. Absorbs file-system and cloud-client rounding; two seconds covers FAT's
     /// coarsest granularity.

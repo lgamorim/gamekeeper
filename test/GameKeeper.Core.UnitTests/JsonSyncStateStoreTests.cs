@@ -34,6 +34,45 @@ public sealed class JsonSyncStateStoreTests
     }
 
     [Fact]
+    public void Should_RoundTripEachSidesTimestamp_When_TheyWereRecorded()
+    {
+        var fileSystem = new MockFileSystem();
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        var recorded = new FileState("save.dat", Timestamp, 12)
+        {
+            FirstWriteTimeUtc = Timestamp,
+            SecondWriteTimeUtc = Timestamp.AddSeconds(1),
+        };
+
+        store.Save(GameRoot, CloudRoot, new SyncManifest([recorded]));
+        SyncManifest loaded = store.Load(GameRoot, CloudRoot);
+
+        Assert.True(loaded.TryGet("save.dat", out FileState? state));
+        Assert.Equal(recorded, state);
+    }
+
+    [Fact]
+    public void Should_LeaveTheSideTimestampsUnknown_When_TheManifestPredatesThem()
+    {
+        // Manifests written before per-side timestamps existed must still load.
+        var fileSystem = new MockFileSystem();
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        store.Save(GameRoot, CloudRoot, new SyncManifest([new FileState("save.dat", Timestamp, 12)]));
+        string manifestPath = fileSystem.AllFiles.Single(f => f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+        fileSystem.File.WriteAllText(
+            manifestPath,
+            """[ { "RelativePath": "save.dat", "LastWriteTimeUtc": "2026-01-01T09:00:00Z", "Length": 12 } ]""");
+
+        SyncManifest loaded = store.Load(GameRoot, CloudRoot);
+
+        Assert.True(loaded.TryGet("save.dat", out FileState? state));
+        Assert.NotNull(state);
+        Assert.Null(state.FirstWriteTimeUtc);
+        Assert.Null(state.SecondWriteTimeUtc);
+        Assert.Equal(Timestamp, state.LastWriteTimeUtc);
+    }
+
+    [Fact]
     public void Should_ReturnEmpty_When_NoManifestExists()
     {
         var fileSystem = new MockFileSystem();

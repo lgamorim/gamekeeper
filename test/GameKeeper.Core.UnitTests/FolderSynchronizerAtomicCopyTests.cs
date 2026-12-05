@@ -109,6 +109,28 @@ public sealed class FolderSynchronizerAtomicCopyTests
         Assert.False(mockFileSystem.File.Exists(@"C:\cloud\save.dat"));
     }
 
+    [Fact]
+    public void Should_StampTheCopyWithTheScannedTime_When_TheSourceChangesMidCopy()
+    {
+        // The game saves while the copy is in flight. Stamping the copy with the source's new
+        // timestamp would label the stale bytes as the latest save; the scanned timestamp
+        // leaves the copy looking older, so the next run copies the file again.
+        var mockFileSystem = new MockFileSystem();
+        WriteFile(mockFileSystem, @"C:\game\save.dat", "v1", Newer);
+        mockFileSystem.AddDirectory(CloudRoot);
+        DateTime savedMidCopy = Newer.AddSeconds(30);
+        var synchronizer = new FolderSynchronizer(
+            FileSystemWhereTheSourceChangesDuringCopy(mockFileSystem, @"C:\game\save.dat", "v2", savedMidCopy),
+            new JsonSyncStateStore(mockFileSystem, StateDir));
+
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal(Newer, mockFileSystem.File.GetLastWriteTimeUtc(@"C:\cloud\save.dat"));
+        SyncResult next = CreateSynchronizer(mockFileSystem).Synchronize(GameRoot, CloudRoot);
+        Assert.Equal(1, next.CopiedToSecond);
+        Assert.Equal("v2", mockFileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+    }
+
     private static IEnumerable<string> StagingFiles(MockFileSystem fileSystem) =>
         fileSystem.AllFiles.Where(f => f.EndsWith(".gamekeeper-tmp", StringComparison.OrdinalIgnoreCase));
 
@@ -144,6 +166,41 @@ public sealed class FolderSynchronizerAtomicCopyTests
             .Do(call => inner.File.Delete(call.Arg<string>()));
         file.When(f => f.Move(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
             .Do(_ => throw new IOException("The device is not ready."));
+        fileSystem.File.Returns(file);
+
+        return fileSystem;
+    }
+
+    // A file system that behaves like the mock except that copying one particular source is
+    // immediately followed by the game rewriting that source, as an autosave racing the sync.
+    private static IFileSystem FileSystemWhereTheSourceChangesDuringCopy(
+        MockFileSystem inner, string sourcePath, string newContent, DateTime newWriteTimeUtc)
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.Path.Returns(inner.Path);
+        fileSystem.Directory.Returns(inner.Directory);
+        fileSystem.FileInfo.Returns(inner.FileInfo);
+
+        var file = Substitute.For<IFile>();
+        file.Exists(Arg.Any<string>()).Returns(call => inner.File.Exists(call.Arg<string>()));
+        file.GetLastWriteTimeUtc(Arg.Any<string>())
+            .Returns(call => inner.File.GetLastWriteTimeUtc(call.Arg<string>()));
+        file.When(f => f.Copy(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(call =>
+            {
+                inner.File.Copy(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<bool>(2));
+                if (string.Equals(call.ArgAt<string>(0), sourcePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    inner.File.WriteAllText(sourcePath, newContent);
+                    inner.File.SetLastWriteTimeUtc(sourcePath, newWriteTimeUtc);
+                }
+            });
+        file.When(f => f.SetLastWriteTimeUtc(Arg.Any<string>(), Arg.Any<DateTime>()))
+            .Do(call => inner.File.SetLastWriteTimeUtc(call.ArgAt<string>(0), call.ArgAt<DateTime>(1)));
+        file.When(f => f.Delete(Arg.Any<string>()))
+            .Do(call => inner.File.Delete(call.Arg<string>()));
+        file.When(f => f.Move(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(call => inner.File.Move(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<bool>(2)));
         fileSystem.File.Returns(file);
 
         return fileSystem;

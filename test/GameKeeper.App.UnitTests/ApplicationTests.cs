@@ -75,6 +75,20 @@ public sealed class ApplicationTests
     }
 
     [Fact]
+    public void Should_SayTheChangedCopyWins_When_HelpRequested()
+    {
+        // A one-sided change wins even when it is older (a restored save), so "the newer copy
+        // wins" would promise something the sync does not do.
+        Application application = CreateApplication();
+
+        application.Run(["--help"]);
+
+        string output = _output.ToString();
+        Assert.Contains("A copy changed since the last sync wins; when both changed, the newer", output);
+        Assert.DoesNotContain("The newer copy of each file wins.", output);
+    }
+
+    [Fact]
     public void Should_Throw_When_ParseResultIsNull()
     {
         Application application = CreateApplication();
@@ -273,6 +287,22 @@ public sealed class ApplicationTests
         string output = _output.ToString();
         Assert.Contains("autosave.sav (kept the game copy)", output);
         Assert.Contains("profile.cfg (kept the cloud copy)", output);
+    }
+
+    [Theory]
+    [InlineData("down", "slot1.sav (kept the edited game copy; its deletion from the cloud was not applied)")]
+    [InlineData("up", "slot1.sav (kept the edited cloud copy; its deletion from the game was not applied)")]
+    public void Should_NameTheKeptCopy_When_AOneWayDeletionWasWithheldFromAnEdit(string mode, string expected)
+    {
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult([new SyncedFile("slot1.sav", SyncAction.Skipped, Conflict: true)]));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--mode", mode, "--delete", "--force"]);
+
+        Assert.Contains(expected, _output.ToString());
     }
 
     [Fact]

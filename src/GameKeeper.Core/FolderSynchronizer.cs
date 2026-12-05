@@ -5,7 +5,9 @@ namespace GameKeeper.Core;
 
 /// <summary>
 /// Synchronizes two folders by comparing each file's last write time and size against the
-/// baseline recorded on the previous run. The newer copy wins. By default nothing is deleted -
+/// baseline recorded on the previous run. A copy that changed since then wins; when both
+/// changed, the newer one does, and either way a copy that is overwritten while newer than its
+/// replacement is backed up first. By default nothing is deleted -
 /// a file missing on one side is restored from the other - unless deletions are explicitly
 /// propagated, and even then an edit always outlives a delete.
 /// </summary>
@@ -73,16 +75,21 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
 
         var outcomes = new List<SyncedFile>();
         var newBaseline = new List<FileState>();
+        var deletions = new DeletionBudget(options.DeletionLimit);
+        int trackedFiles = 0;
 
         foreach (string relativePath in AllPaths(firstFiles, secondFiles, baseline, filter))
         {
             LiveFile? first = LiveFileAt(firstFiles, relativePath);
             LiveFile? second = LiveFileAt(secondFiles, relativePath);
-            baseline.TryGet(relativePath, out FileState? baseEntry);
+            if (baseline.TryGet(relativePath, out FileState? baseEntry))
+            {
+                trackedFiles++;
+            }
 
             Reconciliation outcome = options.Mode == SyncMode.Bidirectional
-                ? ReconcileTwoWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options)
-                : ReconcileOneWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options);
+                ? ReconcileTwoWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions)
+                : ReconcileOneWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions);
 
             if (outcome.Entry is not null)
             {
@@ -106,7 +113,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             _stateStore.Save(firstRoot, secondRoot, new SyncManifest(newBaseline));
         }
 
-        return new SyncResult(outcomes);
+        return new SyncResult(outcomes) { TrackedFiles = trackedFiles };
     }
 
     private Reconciliation ReconcileTwoWay(
@@ -116,10 +123,11 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         FileState? baseEntry,
         string firstRoot,
         string secondRoot,
-        SyncOptions options)
+        SyncOptions options,
+        DeletionBudget deletions)
     {
-        Change firstChange = Classify(first, baseEntry, options.TimestampTolerance);
-        Change secondChange = Classify(second, baseEntry, options.TimestampTolerance);
+        Change firstChange = Classify(first, baseEntry, baseEntry?.FirstWriteTimeUtc, options.TimestampTolerance);
+        Change secondChange = Classify(second, baseEntry, baseEntry?.SecondWriteTimeUtc, options.TimestampTolerance);
 
         return (firstChange, secondChange) switch
         {
@@ -130,17 +138,17 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             (Change.Created, Change.Created) or (Change.Modified, Change.Modified) =>
                 ReconcileBothPresent(relativePath, first!.Value, second!.Value, firstRoot, secondRoot, options),
             (Change.Modified, Change.Unchanged) =>
-                CopyOutcome(options, first!.Value, relativePath, secondRoot, SyncAction.CopiedToSecond),
+                PropagateChange(relativePath, first!.Value, second!.Value, secondRoot, SyncAction.CopiedToSecond, options),
             (Change.Unchanged, Change.Modified) =>
-                CopyOutcome(options, second!.Value, relativePath, firstRoot, SyncAction.CopiedToFirst),
+                PropagateChange(relativePath, second!.Value, first!.Value, firstRoot, SyncAction.CopiedToFirst, options),
 
             // Delete versus unchanged: propagate the deletion when asked to; otherwise the
             // sync stays additive and the survivor resurrects the file.
             (Change.Deleted, Change.Unchanged) => options.PropagateDeletions
-                ? DeleteOutcome(second!.Value, relativePath, secondRoot, SyncAction.DeletedFromSecond, options)
+                ? DeleteOutcome(second!.Value, relativePath, secondRoot, SyncAction.DeletedFromSecond, options, deletions)
                 : CopyOutcome(options, second!.Value, relativePath, firstRoot, SyncAction.CopiedToFirst),
             (Change.Unchanged, Change.Deleted) => options.PropagateDeletions
-                ? DeleteOutcome(first!.Value, relativePath, firstRoot, SyncAction.DeletedFromFirst, options)
+                ? DeleteOutcome(first!.Value, relativePath, firstRoot, SyncAction.DeletedFromFirst, options, deletions)
                 : CopyOutcome(options, first!.Value, relativePath, secondRoot, SyncAction.CopiedToSecond),
 
             // Edit versus delete: an edit is never lost to a delete, even with deletions on;
@@ -150,11 +158,37 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             (Change.Deleted, Change.Modified) =>
                 CopyOutcome(options, second!.Value, relativePath, firstRoot, SyncAction.CopiedToFirst, conflict: true),
 
-            (Change.Unchanged, Change.Unchanged) => new Reconciliation(SyncAction.None, false, baseEntry),
+            // Re-recorded rather than carried over, so a baseline from an older version picks
+            // up each side's own timestamp. Unchanged is only ever classified for a live file,
+            // so both values are present.
+            (Change.Unchanged, Change.Unchanged) =>
+                new Reconciliation(SyncAction.None, false, InSync(relativePath, first!.Value, second!.Value)),
 
             // Both absent or both deleted: the path simply ages out of the baseline.
             _ => new Reconciliation(SyncAction.None, false, null),
         };
+    }
+
+    // Only one side changed since the last sync, so the change wins even when it made the file
+    // older - restoring an old save is how a rollback reaches the other machine. An older change
+    // does overwrite a newer copy, though, so that copy is backed up and the choice flagged.
+    private Reconciliation PropagateChange(
+        string relativePath,
+        LiveFile changed,
+        LiveFile other,
+        string otherRoot,
+        SyncAction action,
+        SyncOptions options)
+    {
+        bool overwritesNewer = other.LastWriteTimeUtc > changed.LastWriteTimeUtc
+            && !WithinTolerance(other.LastWriteTimeUtc, changed.LastWriteTimeUtc, options.TimestampTolerance);
+        if (!overwritesNewer)
+        {
+            return CopyOutcome(options, changed, relativePath, otherRoot, action);
+        }
+
+        Backup(options, otherRoot, relativePath, other);
+        return CopyOutcome(options, changed, relativePath, otherRoot, action, conflict: true);
     }
 
     private Reconciliation ReconcileBothPresent(
@@ -170,7 +204,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         {
             // Same moment, same size: treated as the same file. Content is never read - the
             // baseline exists precisely so routine cases stay this cheap.
-            return new Reconciliation(SyncAction.None, false, StateOf(relativePath, first));
+            return new Reconciliation(SyncAction.None, false, InSync(relativePath, first, second));
         }
 
         // A genuine conflict: both copies exist and differ. The raw timestamps pick the
@@ -193,7 +227,8 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         FileState? baseEntry,
         string firstRoot,
         string secondRoot,
-        SyncOptions options)
+        SyncOptions options,
+        DeletionBudget deletions)
     {
         bool up = options.Mode == SyncMode.FirstToSecond;
         LiveFile? source = up ? first : second;
@@ -202,15 +237,26 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         SyncAction copyAction = up ? SyncAction.CopiedToSecond : SyncAction.CopiedToFirst;
         SyncAction deleteAction = up ? SyncAction.DeletedFromSecond : SyncAction.DeletedFromFirst;
 
+        // Whether the destination's own copy changed since the last sync decides whether
+        // replacing or deleting it destroys something the baseline cannot explain.
+        Change destinationChange = Classify(
+            destination,
+            baseEntry,
+            up ? baseEntry?.SecondWriteTimeUtc : baseEntry?.FirstWriteTimeUtc,
+            options.TimestampTolerance);
+
         if (source is not { } sourceFile)
         {
             // Source absent. If the baseline had it, the source side deleted it and the
-            // deletion may propagate; otherwise a destination-only file is outside the
-            // source's authority and is left alone but reported, so the run does not
-            // pretend the pair is in sync.
+            // deletion may propagate - unless the destination was edited since, because an
+            // edit always outlives a delete; that refusal is flagged. Otherwise a
+            // destination-only file is outside the source's authority and is left alone but
+            // reported, so the run does not pretend the pair is in sync.
             if (baseEntry is not null && destination is { } deletedDestination && options.PropagateDeletions)
             {
-                return DeleteOutcome(deletedDestination, relativePath, destinationRoot, deleteAction, options);
+                return destinationChange == Change.Unchanged
+                    ? DeleteOutcome(deletedDestination, relativePath, destinationRoot, deleteAction, options, deletions)
+                    : new Reconciliation(SyncAction.Skipped, true, baseEntry);
             }
 
             return destination is not null
@@ -231,7 +277,12 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             // destination copy is backed up first.
             if (sourceFile.Length == destinationFile.Length)
             {
-                return new Reconciliation(SyncAction.None, false, StateOf(relativePath, sourceFile));
+                return new Reconciliation(
+                    SyncAction.None,
+                    false,
+                    up
+                        ? InSync(relativePath, sourceFile, destinationFile)
+                        : InSync(relativePath, destinationFile, sourceFile));
             }
 
             Backup(options, destinationRoot, relativePath, destinationFile);
@@ -242,14 +293,34 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         {
             // The destination is newer but this direction may not touch the source, so the
             // pair stays out of sync - reported as skipped rather than blending into
-            // up to date. The baseline still records the source's view of the file.
-            return new Reconciliation(SyncAction.Skipped, false, StateOf(relativePath, sourceFile));
+            // up to date. The baseline still records the source's view of the file, and leaves
+            // the destination's own timestamp unknown: it is not in sync, so a later overwrite
+            // must still see it as changed.
+            FileState sourceView = StateOf(relativePath, sourceFile);
+            return new Reconciliation(
+                SyncAction.Skipped,
+                false,
+                up
+                    ? sourceView with { FirstWriteTimeUtc = sourceFile.LastWriteTimeUtc }
+                    : sourceView with { SecondWriteTimeUtc = sourceFile.LastWriteTimeUtc });
         }
 
-        return CopyOutcome(options, sourceFile, relativePath, destinationRoot, copyAction);
+        if (destinationChange == Change.Unchanged)
+        {
+            return CopyOutcome(options, sourceFile, relativePath, destinationRoot, copyAction);
+        }
+
+        // The destination also changed since the last sync (or was never synced). The source
+        // is authoritative, but this is the one-way counterpart of a two-way conflict: the
+        // destination's copy is backed up before it is replaced, and the overwrite flagged.
+        Backup(options, destinationRoot, relativePath, destinationFile);
+        return CopyOutcome(options, sourceFile, relativePath, destinationRoot, copyAction, conflict: true);
     }
 
-    private static Change Classify(LiveFile? live, FileState? baseEntry, TimeSpan tolerance)
+    // A side is compared with its own recorded timestamp exactly: the same file on the same file
+    // system has no rounding to absorb, so any move is an edit. The tolerance applies only when
+    // that timestamp is unknown and the shared one stands in for it.
+    private static Change Classify(LiveFile? live, FileState? baseEntry, DateTime? recordedSideTime, TimeSpan tolerance)
     {
         if (live is not { } liveFile)
         {
@@ -261,8 +332,10 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             return Change.Created;
         }
 
-        bool differs = !WithinTolerance(liveFile.LastWriteTimeUtc, baseEntry.LastWriteTimeUtc, tolerance)
-            || liveFile.Length != baseEntry.Length;
+        bool sameMoment = recordedSideTime is { } sideTime
+            ? liveFile.LastWriteTimeUtc == sideTime
+            : WithinTolerance(liveFile.LastWriteTimeUtc, baseEntry.LastWriteTimeUtc, tolerance);
+        bool differs = !sameMoment || liveFile.Length != baseEntry.Length;
         return differs ? Change.Modified : Change.Unchanged;
     }
 
@@ -276,6 +349,15 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         return new FileState(relativePath, file.LastWriteTimeUtc, file.Length);
     }
 
+    private static FileState InSync(string relativePath, LiveFile first, LiveFile second)
+    {
+        return StateOf(relativePath, first) with
+        {
+            FirstWriteTimeUtc = first.LastWriteTimeUtc,
+            SecondWriteTimeUtc = second.LastWriteTimeUtc,
+        };
+    }
+
     private Reconciliation CopyOutcome(
         SyncOptions options,
         LiveFile source,
@@ -284,13 +366,23 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         SyncAction action,
         bool conflict = false)
     {
+        // The copy is stamped with the source's timestamp, but the destination's file system
+        // may round it, so that side records what it actually holds.
+        DateTime destinationTime = source.LastWriteTimeUtc;
         if (!options.DryRun)
         {
-            CopyFile(source.FullPath, _fileSystem.Path.Combine(destinationRoot, relativePath));
+            string destinationPath = _fileSystem.Path.Combine(destinationRoot, relativePath);
+            CopyFile(source, destinationPath);
+            destinationTime = _fileSystem.File.GetLastWriteTimeUtc(destinationPath);
         }
 
-        // The copy preserves the source's timestamp, so its live state describes both sides.
-        return new Reconciliation(action, conflict, StateOf(relativePath, source));
+        bool toSecond = action == SyncAction.CopiedToSecond;
+        FileState entry = StateOf(relativePath, source) with
+        {
+            FirstWriteTimeUtc = toSecond ? source.LastWriteTimeUtc : destinationTime,
+            SecondWriteTimeUtc = toSecond ? destinationTime : source.LastWriteTimeUtc,
+        };
+        return new Reconciliation(action, conflict, entry);
     }
 
     private Reconciliation DeleteOutcome(
@@ -298,8 +390,12 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         string relativePath,
         string victimRoot,
         SyncAction action,
-        SyncOptions options)
+        SyncOptions options,
+        DeletionBudget deletions)
     {
+        // Spent before anything is touched, so a run over its limit stops with every deletion
+        // it did make within the limit and nothing half-done.
+        deletions.Spend();
         Backup(options, victimRoot, relativePath, victim);
         if (!options.DryRun)
         {
@@ -312,7 +408,8 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
     }
 
     // Called only where something that exists is about to be destroyed: the loser of a
-    // conflict overwrite, or the victim of a propagated deletion. Routine copies and
+    // conflict overwrite, a newer copy overwritten by an older change, or the victim of a
+    // propagated deletion. Routine copies and
     // edit-versus-delete conflicts destroy nothing the baseline cannot explain, so they must
     // NOT back up - resist centralizing this into CopyOutcome.
     private void Backup(SyncOptions options, string victimRoot, string relativePath, LiveFile victim)
@@ -322,11 +419,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             return;
         }
 
-        // The stamp is the victim's own last write time, so backups need no clock and a
-        // second backup of the same unchanged victim just overwrites the first.
-        string stamp = victim.LastWriteTimeUtc.ToString(BackupStampFormat, CultureInfo.InvariantCulture);
-        string backupPath = _fileSystem.Path.Combine(
-            victimRoot, BackupsDirectoryName, $"{relativePath}.{stamp}{BackupFileExtension}");
+        string backupPath = ResolveBackupPath(victimRoot, relativePath, victim);
         string? backupDirectory = _fileSystem.Path.GetDirectoryName(backupPath);
         if (!string.IsNullOrEmpty(backupDirectory))
         {
@@ -335,19 +428,47 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
 
         // A plain copy, not the staged one: a torn backup of an already-doomed file is
         // acceptable, and the backup tree is excluded from sync so a partial file there can
-        // never propagate.
+        // never propagate. The backup carries the victim's exact timestamp, which is how a
+        // later run recognizes it as a backup of the same version.
         _fileSystem.File.Copy(victim.FullPath, backupPath, overwrite: true);
+        _fileSystem.File.SetLastWriteTimeUtc(backupPath, victim.LastWriteTimeUtc);
 
         if (!string.IsNullOrEmpty(backupDirectory))
         {
-            PruneBackups(backupDirectory, _fileSystem.Path.GetFileName(relativePath), options.KeepBackups);
+            PruneBackups(backupDirectory, _fileSystem.Path.GetFileName(relativePath), options.KeepBackups, backupPath);
         }
     }
 
+    // The stamp is the victim's own last write time, so backups need no clock and a second
+    // backup of the same unchanged version simply replaces the first. A different version can
+    // share the stamp (two saves within one second), and must not be overwritten: the new
+    // backup then takes the next free second, which keeps the documented naming.
+    private string ResolveBackupPath(string victimRoot, string relativePath, LiveFile victim)
+    {
+        for (DateTime stampTime = victim.LastWriteTimeUtc; ; stampTime = stampTime.AddSeconds(1))
+        {
+            string stamp = stampTime.ToString(BackupStampFormat, CultureInfo.InvariantCulture);
+            string candidate = _fileSystem.Path.Combine(
+                victimRoot, BackupsDirectoryName, $"{relativePath}.{stamp}{BackupFileExtension}");
+            if (!_fileSystem.File.Exists(candidate) || IsBackupOf(candidate, victim))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    private bool IsBackupOf(string backupPath, LiveFile victim)
+    {
+        return _fileSystem.File.GetLastWriteTimeUtc(backupPath) == victim.LastWriteTimeUtc
+            && _fileSystem.FileInfo.New(backupPath).Length == victim.Length;
+    }
+
     /// <summary>
-    /// Removes the oldest backups of one file once more than <paramref name="keep"/> exist.
+    /// Removes the oldest backups of one file once more than <paramref name="keep"/> exist,
+    /// never the one just written: it is the only copy of what this run destroyed, even when
+    /// its stamp sorts below the others.
     /// </summary>
-    private void PruneBackups(string backupDirectory, string subject, int keep)
+    private void PruneBackups(string backupDirectory, string subject, int keep, string justWritten)
     {
         if (keep <= 0 || string.IsNullOrEmpty(subject))
         {
@@ -358,6 +479,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         [
             .. _fileSystem.Directory
                 .EnumerateFiles(backupDirectory, $"{subject}.*{BackupFileExtension}")
+                .Where(path => !PathComparer.Equals(path, justWritten))
                 .Select(path => (Path: path, Stamp: StampOf(_fileSystem.Path.GetFileName(path), subject)))
                 // A name whose stamp cannot be read is not one of ours, so it is not ours to
                 // delete - the backups folder is the user's to keep other things in.
@@ -365,7 +487,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
                 // yyyyMMddHHmmss sorts lexicographically in chronological order, so ordering
                 // newest-first needs no date parsing and no clock.
                 .OrderByDescending(candidate => candidate.Stamp, StringComparer.Ordinal)
-                .Skip(keep)
+                .Skip(keep - 1)
                 .Select(candidate => candidate.Path),
         ];
 
@@ -396,7 +518,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         return stamp.All(char.IsAsciiDigit) ? stamp : null;
     }
 
-    private void CopyFile(string sourcePath, string destinationPath)
+    private void CopyFile(LiveFile source, string destinationPath)
     {
         string? destinationDirectory = _fileSystem.Path.GetDirectoryName(destinationPath);
         if (!string.IsNullOrEmpty(destinationDirectory))
@@ -408,11 +530,14 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         // rename: an interrupted run leaves either the old file or the new one, never a
         // truncated hybrid. The timestamp is stamped before the swap for the same reason - a
         // fresh mtime on a half-copied file would make it look newer than the intact source.
+        // It is the timestamp seen when the source was scanned, never one re-read after the
+        // copy: if the game saved mid-copy, the bytes may be stale, and only the older stamp
+        // makes the next run notice and copy again.
         string stagingPath = destinationPath + StagingFileSuffix;
         try
         {
-            _fileSystem.File.Copy(sourcePath, stagingPath, overwrite: true);
-            _fileSystem.File.SetLastWriteTimeUtc(stagingPath, _fileSystem.File.GetLastWriteTimeUtc(sourcePath));
+            _fileSystem.File.Copy(source.FullPath, stagingPath, overwrite: true);
+            _fileSystem.File.SetLastWriteTimeUtc(stagingPath, source.LastWriteTimeUtc);
             _fileSystem.File.Move(stagingPath, destinationPath, overwrite: true);
         }
         catch
@@ -569,6 +694,22 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
 
     /// <summary>One path's outcome: what was done and what the new baseline records for it.</summary>
     private readonly record struct Reconciliation(SyncAction Action, bool Conflict, FileState? Entry);
+
+    /// <summary>Counts one run's deletions against its optional limit.</summary>
+    private sealed class DeletionBudget(int? limit)
+    {
+        private int _spent;
+
+        public void Spend()
+        {
+            if (_spent >= limit)
+            {
+                throw new DeletionLimitExceededException(limit.Value);
+            }
+
+            _spent++;
+        }
+    }
 
     private LiveFile? LiveFileAt(Dictionary<string, string> files, string relativePath)
     {

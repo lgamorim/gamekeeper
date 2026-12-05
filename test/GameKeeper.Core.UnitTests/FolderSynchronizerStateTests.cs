@@ -1,4 +1,6 @@
+using System.IO.Abstractions;
 using System.IO.Abstractions.TestingHelpers;
+using NSubstitute;
 using Xunit;
 
 namespace GameKeeper.Core.UnitTests;
@@ -383,9 +385,280 @@ public sealed class FolderSynchronizerStateTests
         Assert.Equal(1, result.Skipped);
     }
 
+    [Fact]
+    public void Should_CopyTheRewrite_When_ASameSizeSaveChangesWithinTheTolerance()
+    {
+        // The tolerance absorbs rounding between the two file systems; a side compared with its
+        // own recorded timestamp has no rounding to absorb, so any move is a real edit.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\slot.sav", "AAAA", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\game\slot.sav", "BBBB", T1.AddSeconds(1.5));
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal(1, result.CopiedToSecond);
+        Assert.Equal("BBBB", fileSystem.File.ReadAllText(@"C:\cloud\slot.sav"));
+    }
+
+    [Fact]
+    public void Should_StayInSync_When_TheDestinationRoundedTheCopiedTimestamp()
+    {
+        // FAT and exFAT keep timestamps to two seconds; the copy's real timestamp is what the
+        // baseline must remember for that side, or the next run would see an edit that is not.
+        var inner = new MockFileSystem();
+        WriteFile(inner, @"C:\game\slot.sav", "AAAA", T1.AddSeconds(0.5));
+        inner.AddDirectory(CloudRoot);
+        var synchronizer = new FolderSynchronizer(
+            FileSystemThatRoundsTimestamps(inner), new JsonSyncStateStore(inner, StateDir));
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.NotEqual(T1.AddSeconds(0.5), inner.File.GetLastWriteTimeUtc(@"C:\cloud\slot.sav"));
+        Assert.Equal(1, result.UpToDate);
+        Assert.Equal(0, result.CopiedToFirst + result.CopiedToSecond);
+    }
+
+    [Fact]
+    public void Should_StillTolerateRounding_When_TheBaselineHasNoSideTimestamps()
+    {
+        // A baseline from an older version records one timestamp for both sides, so a side's
+        // rounded copy can only be recognized within the tolerance.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\slot.sav", "AAAA", T1);
+        WriteFile(fileSystem, @"C:\cloud\slot.sav", "AAAA", T1.AddSeconds(1));
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        store.Save(GameRoot, CloudRoot, new SyncManifest([new FileState("slot.sav", T1, 4)]));
+
+        SyncResult result = new FolderSynchronizer(fileSystem, store).Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal(1, result.UpToDate);
+    }
+
+    [Fact]
+    public void Should_PropagateTheRestoreButBackUpTheNewerCopy_When_GameRestoredAnOlderSave()
+    {
+        // Restoring an old save is a deliberate change, so it still reaches the other side; but
+        // it overwrites a newer copy, so that copy is kept and the choice is flagged.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "latest", T2);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\game\save.dat", "restored", T1);
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal("restored", fileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+        Assert.Equal(1, result.CopiedToSecond);
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(fileSystem.AllFiles, f =>
+            IsBackup(f, CloudRoot) && fileSystem.File.ReadAllText(f) == "latest");
+    }
+
+    [Fact]
+    public void Should_PropagateTheRestoreButBackUpTheNewerCopy_When_CloudRestoredAnOlderSave()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "latest", T2);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "restored", T1);
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal("restored", fileSystem.File.ReadAllText(@"C:\game\save.dat"));
+        Assert.Equal(1, result.CopiedToFirst);
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(fileSystem.AllFiles, f =>
+            IsBackup(f, GameRoot) && fileSystem.File.ReadAllText(f) == "latest");
+    }
+
+    [Fact]
+    public void Should_KeepTheEditedDestination_When_ModeIsDownAndTheCloudDeletedTheFile()
+    {
+        // An edit outlives a delete in one-way mode too: the game copy changed since the last
+        // sync, so the cloud's deletion is not applied to it, and the refusal is flagged.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\slot1.sav", "old", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        fileSystem.File.Delete(@"C:\cloud\slot1.sav");
+        WriteFile(fileSystem, @"C:\game\slot1.sav", "new progress", T2);
+        SyncResult result = synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { Mode = SyncMode.SecondToFirst, PropagateDeletions = true });
+
+        Assert.Equal("new progress", fileSystem.File.ReadAllText(@"C:\game\slot1.sav"));
+        Assert.Equal(0, result.DeletedFromFirst);
+        SyncedFile file = Assert.Single(result.Files);
+        Assert.Equal(SyncAction.Skipped, file.Action);
+        Assert.True(file.Conflict);
+    }
+
+    [Fact]
+    public void Should_StillDeleteTheUnchangedDestination_When_ModeIsDownAndTheCloudDeletedTheFile()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\slot1.sav", "old", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        fileSystem.File.Delete(@"C:\cloud\slot1.sav");
+        SyncResult result = synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { Mode = SyncMode.SecondToFirst, PropagateDeletions = true });
+
+        Assert.False(fileSystem.File.Exists(@"C:\game\slot1.sav"));
+        Assert.Equal(1, result.DeletedFromFirst);
+        Assert.Equal(0, result.Conflicts);
+    }
+
+    [Fact]
+    public void Should_BackUpAndFlagTheOverwrite_When_ModeIsUpAndTheCloudCopyAlsoChanged()
+    {
+        // Both sides changed since the last sync. The source still wins in one-way mode, but
+        // the cloud's own progress is destroyed by it, exactly as in a two-way conflict.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "base", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "cloud progress", T2);
+        WriteFile(fileSystem, @"C:\game\save.dat", "game progress", T3);
+        SyncResult result = synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { Mode = SyncMode.FirstToSecond });
+
+        Assert.Equal("game progress", fileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+        Assert.Equal(1, result.CopiedToSecond);
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(fileSystem.AllFiles, f =>
+            IsBackup(f, CloudRoot) && fileSystem.File.ReadAllText(f) == "cloud progress");
+    }
+
+    [Fact]
+    public void Should_BackUpTheOverwrite_When_ModeIsDownAndAnEarlierRunSkippedTheGameCopy()
+    {
+        // A copy an earlier one-way run held back as newer was never in sync, so a later
+        // overwrite still destroys something the baseline cannot explain.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "base", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+        WriteFile(fileSystem, @"C:\game\save.dat", "offline progress", T2);
+        var down = new SyncOptions { Mode = SyncMode.SecondToFirst };
+        Assert.Equal(1, synchronizer.Synchronize(GameRoot, CloudRoot, down).Skipped);
+
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "other machine", T3);
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot, down);
+
+        Assert.Equal("other machine", fileSystem.File.ReadAllText(@"C:\game\save.dat"));
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(fileSystem.AllFiles, f =>
+            IsBackup(f, GameRoot) && fileSystem.File.ReadAllText(f) == "offline progress");
+    }
+
+    [Fact]
+    public void Should_NotBackUp_When_ModeIsUpAndOnlyTheGameCopyChanged()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "base", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\game\save.dat", "progress", T2);
+        SyncResult result = synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { Mode = SyncMode.FirstToSecond });
+
+        Assert.Equal(1, result.CopiedToSecond);
+        Assert.Equal(0, result.Conflicts);
+        Assert.DoesNotContain(fileSystem.AllFiles, f => f.Contains(BackupsFolder));
+    }
+
+    [Fact]
+    public void Should_ReportHowManyFilesTheBaselineTracked_When_NewFilesAppear()
+    {
+        // New files were never tracked, so they must not count toward what a run "keeps".
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\a.sav", "a", T1);
+        WriteFile(fileSystem, @"C:\game\b.sav", "b", T1);
+        WriteFile(fileSystem, @"C:\game\c.sav", "c", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        WriteFile(fileSystem, @"C:\game\d.sav", "d", T2);
+        WriteFile(fileSystem, @"C:\game\e.sav", "e", T2);
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal(3, result.TrackedFiles);
+        Assert.Equal(5, result.Files.Count);
+    }
+
+    [Fact]
+    public void Should_StopBeforeExceedingTheDeletionLimit_When_MoreFilesVanishedThanAllowed()
+    {
+        // The limit is what the user's preview approved; anything beyond it means the folders
+        // changed in between, so the run stops before the first extra deletion.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\a.sav", "a", T1);
+        WriteFile(fileSystem, @"C:\game\b.sav", "b", T1);
+        WriteFile(fileSystem, @"C:\game\c.sav", "c", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        fileSystem.Directory.Delete(GameRoot, recursive: true);
+        fileSystem.AddDirectory(GameRoot);
+
+        Assert.Throws<DeletionLimitExceededException>(() => synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { PropagateDeletions = true, DeletionLimit = 1 }));
+        Assert.Equal(2, fileSystem.Directory.GetFiles(CloudRoot).Length);
+    }
+
     private static FolderSynchronizer CreateSynchronizer(MockFileSystem fileSystem)
     {
         return new FolderSynchronizer(fileSystem, new JsonSyncStateStore(fileSystem, StateDir));
+    }
+
+    // A file system that behaves like the mock except that every timestamp it is asked to set is
+    // rounded up to the next even second, as FAT and exFAT store them.
+    private static IFileSystem FileSystemThatRoundsTimestamps(MockFileSystem inner)
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.Path.Returns(inner.Path);
+        fileSystem.Directory.Returns(inner.Directory);
+        fileSystem.FileInfo.Returns(inner.FileInfo);
+
+        var file = Substitute.For<IFile>();
+        file.Exists(Arg.Any<string>()).Returns(call => inner.File.Exists(call.Arg<string>()));
+        file.GetLastWriteTimeUtc(Arg.Any<string>())
+            .Returns(call => inner.File.GetLastWriteTimeUtc(call.Arg<string>()));
+        file.When(f => f.Copy(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(call => inner.File.Copy(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<bool>(2)));
+        file.When(f => f.SetLastWriteTimeUtc(Arg.Any<string>(), Arg.Any<DateTime>()))
+            .Do(call =>
+            {
+                long twoSeconds = TimeSpan.FromSeconds(2).Ticks;
+                long ticks = call.ArgAt<DateTime>(1).Ticks;
+                var rounded = new DateTime((ticks + twoSeconds - 1) / twoSeconds * twoSeconds, DateTimeKind.Utc);
+                inner.File.SetLastWriteTimeUtc(call.ArgAt<string>(0), rounded);
+            });
+        file.When(f => f.Delete(Arg.Any<string>()))
+            .Do(call => inner.File.Delete(call.Arg<string>()));
+        file.When(f => f.Move(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(call => inner.File.Move(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<bool>(2)));
+        fileSystem.File.Returns(file);
+
+        return fileSystem;
     }
 
     private static bool IsBackup(string fullPath, string root)

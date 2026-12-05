@@ -162,6 +162,60 @@ public sealed class FolderSynchronizerBackupPruningTests
         Assert.Equal(2, BackupsIn(fileSystem, @"C:\cloud\.gamekeeper-backups\slots").Length);
     }
 
+    [Fact]
+    public void Should_KeepTheBackupJustWritten_When_ItsStampIsOlderThanTheKeptOnes()
+    {
+        // Stamps are the victims' own timestamps, so a copy from a machine with a slow clock
+        // can sort below every kept backup. The one just written is still the only copy of
+        // what this run destroyed, so it is never the one pruned.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "game wins", Newer);
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "cloud loses", Older);
+        for (int i = 1; i <= 3; i++)
+        {
+            WriteFile(fileSystem, $@"C:\cloud\.gamekeeper-backups\save.dat.202701010000{i:D2}.bak", $"v{i}", Older);
+        }
+
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot, new SyncOptions { KeepBackups = 2 });
+
+        Assert.Equal([NewBackup, "save.dat.20270101000003.bak"], BackupsIn(fileSystem, CloudBackups));
+        Assert.Equal("cloud loses", fileSystem.File.ReadAllText($@"{CloudBackups}\{NewBackup}"));
+    }
+
+    [Fact]
+    public void Should_KeepBothBackups_When_ADifferentVersionHasTheSameStamp()
+    {
+        // Two versions written within the same second share a stamp; the earlier backup must
+        // not be overwritten, so the new one takes the next free second.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "game wins", Newer);
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "cloud loses", Older);
+        WriteFile(fileSystem, $@"{CloudBackups}\{NewBackup}", "an earlier version", Older.AddMilliseconds(400));
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal([NewBackup, "save.dat.20260101080001.bak"], BackupsIn(fileSystem, CloudBackups));
+        Assert.Equal("an earlier version", fileSystem.File.ReadAllText($@"{CloudBackups}\{NewBackup}"));
+        Assert.Equal("cloud loses", fileSystem.File.ReadAllText($@"{CloudBackups}\save.dat.20260101080001.bak"));
+    }
+
+    [Fact]
+    public void Should_ReuseTheBackup_When_TheSameVersionWasAlreadyBackedUp()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "game wins", Newer);
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "cloud loses", Older);
+        WriteFile(fileSystem, $@"{CloudBackups}\{NewBackup}", "cloud loses", Older);
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal([NewBackup], BackupsIn(fileSystem, CloudBackups));
+    }
+
     /// <summary>
     /// Sets up a conflict that backs up the cloud copy, with <paramref name="existing"/> older
     /// backups already sitting in the cloud backups folder.
