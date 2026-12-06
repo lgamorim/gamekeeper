@@ -50,7 +50,19 @@ public sealed class JsonProfileStore : IProfileStore
 
         // Materialized eagerly so an invalid entry is reported up front rather than mid-run,
         // after earlier profiles have already synced.
-        return [.. (document.Profiles ?? []).Select(ToProfile)];
+        return [.. (document.Profiles ?? []).Select(ToProfileAt)];
+    }
+
+    private SyncProfile ToProfileAt(ProfileEntry? entry, int index)
+    {
+        // A stray 'null' in the array is valid JSON but no profile; counted from 1 for people.
+        if (entry is null)
+        {
+            throw new InvalidDataException(
+                $"Profile entry {index + 1} in the GameKeeper configuration file is null, not a profile: {_configPath}");
+        }
+
+        return ToProfile(entry);
     }
 
     private ConfigDocument Deserialize(string json)
@@ -133,7 +145,7 @@ public sealed class JsonProfileStore : IProfileStore
     };
 
     // JSON shapes for deserialization; the domain uses SyncProfile instead.
-    private sealed record ConfigDocument(IReadOnlyList<ProfileEntry>? Profiles);
+    private sealed record ConfigDocument(IReadOnlyList<ProfileEntry?>? Profiles);
 
     private sealed record ProfileEntry(
         string? Name,

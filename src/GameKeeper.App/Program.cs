@@ -13,14 +13,22 @@ CommandLineParseResult parsed = CommandLineParser.Parse(args);
 // AppContext.BaseDirectory is the folder holding the executable, including for a single-file
 // build (Assembly.Location is empty there), which is what portable mode keys off. Sync state
 // is machine-local by design (it records what THIS machine has seen), so its fallback is local
-// app data rather than the roaming profile the config file uses.
-DataLocations locations = DataLocations.Resolve(
+// app data rather than the roaming profile the config file uses. DoNotVerify: by default
+// Windows reports an app-data folder that does not exist yet as blank, but the stores create
+// what they need on first use, so the path is all that is wanted.
+if (!DataLocations.TryResolve(
     fileSystem,
     AppContext.BaseDirectory,
-    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify),
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
     parsed.ConfigPath,
-    parsed.StateDirectory);
+    parsed.StateDirectory,
+    out DataLocations? locations,
+    out string? problem))
+{
+    Console.Error.WriteLine(problem);
+    return Application.ErrorExitCode;
+}
 
 var stateStore = new JsonSyncStateStore(fileSystem, locations.StateDirectory);
 

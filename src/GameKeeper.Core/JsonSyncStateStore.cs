@@ -43,8 +43,14 @@ public sealed class JsonSyncStateStore : ISyncStateStore
         try
         {
             string json = _fileSystem.File.ReadAllText(path);
-            List<FileState>? files = JsonSerializer.Deserialize<List<FileState>>(json, SerializerOptions);
-            return files is null ? SyncManifest.Empty : new SyncManifest(files);
+            List<FileState?>? files = JsonSerializer.Deserialize<List<FileState?>>(json, SerializerOptions);
+            if (files is null || !files.All(IsUsable))
+            {
+                return SyncManifest.Empty;
+            }
+
+            // IsUsable has just ruled out every null entry.
+            return new SyncManifest(files!);
         }
         catch (JsonException)
         {
@@ -54,6 +60,11 @@ public sealed class JsonSyncStateStore : ISyncStateStore
             return SyncManifest.Empty;
         }
     }
+
+    // Valid JSON can still be the wrong shape ('[null]', '[{}]'); such a file is as corrupt as
+    // invalid JSON, and one bad entry discredits the rest, so the whole file is set aside.
+    private static bool IsUsable(FileState? file) =>
+        file is not null && !string.IsNullOrWhiteSpace(file.RelativePath);
 
     /// <inheritdoc/>
     public void Save(string firstFolder, string secondFolder, SyncManifest manifest)

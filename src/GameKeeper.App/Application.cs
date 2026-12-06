@@ -123,6 +123,13 @@ public sealed class Application
             _error.WriteLine(ex.Message);
             return ErrorExitCode;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A locked file, denied access, or a cloud placeholder that cannot be fetched: the
+            // system's own message names the file and the reason.
+            _error.WriteLine($"Could not read the GameKeeper configuration file: {ex.Message}");
+            return ErrorExitCode;
+        }
 
         if (parsed.RunAllProfiles)
         {

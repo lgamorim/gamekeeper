@@ -108,24 +108,67 @@ public sealed class DataLocationsTests
     public void Should_Throw_When_FileSystemIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => DataLocations.Resolve(null!, ExeDirectory, AppData, LocalAppData, null, null));
+            () => DataLocations.TryResolve(null!, ExeDirectory, AppData, LocalAppData, null, null, out _, out _));
     }
 
-    [Theory]
-    [InlineData(" ", AppData, LocalAppData)]
-    [InlineData(ExeDirectory, "", LocalAppData)]
-    [InlineData(ExeDirectory, AppData, " ")]
-    public void Should_Throw_When_ABaseDirectoryIsBlank(string exe, string appData, string localAppData)
+    [Fact]
+    public void Should_Throw_When_TheExecutableDirectoryIsBlank()
     {
         var fileSystem = new MockFileSystem();
 
         Assert.Throws<ArgumentException>(
-            () => DataLocations.Resolve(fileSystem, exe, appData, localAppData, null, null));
+            () => DataLocations.TryResolve(fileSystem, " ", AppData, LocalAppData, null, null, out _, out _));
+    }
+
+    [Theory]
+    [InlineData(true, null, null)]                       // portable folder covers both
+    [InlineData(false, @"D:\cfg.json", @"D:\state")]    // overrides cover both
+    public void Should_Resolve_When_TheAppDataFoldersAreUnknownButNotNeeded(
+        bool portable, string? configOverride, string? stateOverride)
+    {
+        var fileSystem = new MockFileSystem();
+        if (portable)
+        {
+            fileSystem.Directory.CreateDirectory(@"C:\tools\gamekeeper\GameKeeper-data");
+        }
+
+        bool resolved = DataLocations.TryResolve(
+            fileSystem, ExeDirectory, "", " ", configOverride, stateOverride, out DataLocations? locations, out _);
+
+        Assert.True(resolved);
+        Assert.NotNull(locations);
+    }
+
+    [Theory]
+    [InlineData("", LocalAppData, null)]                 // config falls back to an unknown roaming folder
+    [InlineData(AppData, " ", null)]                     // state falls back to an unknown local folder
+    [InlineData("", "", @"D:\cfg.json")]                 // the config override does not cover the state
+    public void Should_FailExplainingTheWayOut_When_ANeededAppDataFolderIsUnknown(
+        string appData, string localAppData, string? configOverride)
+    {
+        var fileSystem = new MockFileSystem();
+
+        bool resolved = DataLocations.TryResolve(
+            fileSystem, ExeDirectory, appData, localAppData, configOverride, null, out _, out string? problem);
+
+        Assert.False(resolved);
+        Assert.NotNull(problem);
+        Assert.Contains("GameKeeper-data", problem);
+        Assert.Contains("--config", problem);
+        Assert.Contains("--state-dir", problem);
     }
 
     private static DataLocations Resolve(
         MockFileSystem fileSystem,
         string? configOverride = null,
-        string? stateOverride = null) =>
-        DataLocations.Resolve(fileSystem, ExeDirectory, AppData, LocalAppData, configOverride, stateOverride);
+        string? stateOverride = null)
+    {
+        bool resolved = DataLocations.TryResolve(
+            fileSystem, ExeDirectory, AppData, LocalAppData, configOverride, stateOverride,
+            out DataLocations? locations, out string? problem);
+        Assert.True(resolved, problem);
+
+        // A successful TryResolve always sets the locations; the assertion above guarantees it.
+        return locations!;
+    }
 }

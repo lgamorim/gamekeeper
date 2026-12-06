@@ -259,6 +259,10 @@ Windows locations:
 | Profile config | `%APPDATA%\GameKeeper\config.json` |
 | Sync state | `%LOCALAPPDATA%\GameKeeper\state\` |
 
+The `GameKeeper` folders are created on first use. If Windows reports no
+app-data folder at all, a run that needs one stops with exit `1` and asks for
+the portable folder or both `--config` and `--state-dir`.
+
 **Explicit paths.** `--config <path>` and `--state-dir <path>` override either
 location independently and work in every mode, including alongside
 `--profile` and `--all`:
@@ -270,7 +274,10 @@ GameKeeper --profile Witcher3 --config "D:\GameKeeper\config.json"
 Sync state is deliberately **machine-local**: it describes what this PC last
 saw, so it must not be shared between computers through the cloud folder. Put
 it on a shared drive and a fresh machine would read a baseline claiming files
-existed and wrongly conclude they had been deleted.
+existed and wrongly conclude they had been deleted. A state file that is
+damaged is ignored: that pair's next run starts with no baseline, which is
+safe, since nothing is deleted and copies that differ are treated as
+conflicts, with the older copy backed up first unless backups are off.
 
 ## Stability
 
@@ -286,7 +293,7 @@ accept.
 | Code | Meaning |
 | --- | --- |
 | `0` | The sync completed. Also returned by `--version`. |
-| `1` | The sync could not be completed — a folder was missing or unusable (a file, or overlapping the other folder), a file was locked, a profile was not found, or the mass-deletion guard refused the run. |
+| `1` | The sync could not be completed — a folder was missing or unusable (a file, or overlapping the other folder), a file was locked, the config file was invalid or could not be read, a profile was not found, or the mass-deletion guard refused the run. |
 | `2` | The command line was not usable. Also returned by `--help`. |
 
 **Config file.** The `profiles` array and its fields, the `%NAME%` token

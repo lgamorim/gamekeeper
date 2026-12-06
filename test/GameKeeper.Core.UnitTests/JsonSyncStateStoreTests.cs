@@ -109,6 +109,25 @@ public sealed class JsonSyncStateStoreTests
         Assert.Empty(loaded.Files);
     }
 
+    [Theory]
+    [InlineData("[ null ]")]
+    [InlineData("[ {} ]")]
+    [InlineData("""[ { "RelativePath": "  ", "LastWriteTimeUtc": "2026-01-01T09:00:00Z", "Length": 12 } ]""")]
+    [InlineData("""[ { "RelativePath": "save.dat", "LastWriteTimeUtc": "2026-01-01T09:00:00Z", "Length": 12 }, null ]""")]
+    public void Should_ReturnEmpty_When_TheManifestIsValidJsonOfTheWrongShape(string json)
+    {
+        // Parsing succeeds, but the entries are unusable: that is as corrupt as invalid JSON.
+        var fileSystem = new MockFileSystem();
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        store.Save(GameRoot, CloudRoot, new SyncManifest([new FileState("save.dat", Timestamp, 12)]));
+        string manifestPath = fileSystem.AllFiles.Single(f => f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+        fileSystem.File.WriteAllText(manifestPath, json);
+
+        SyncManifest loaded = store.Load(GameRoot, CloudRoot);
+
+        Assert.Empty(loaded.Files);
+    }
+
     [Fact]
     public void Should_KeepSlotsSeparate_When_PairsAreDistinct()
     {

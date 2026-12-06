@@ -196,6 +196,24 @@ public sealed class ApplicationProfileTests
         _synchronizer.DidNotReceiveWithAnyArgs().Synchronize(default!, default!, default);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Should_ReturnErrorAndNotSync_When_TheConfigCannotBeRead(bool accessDenied)
+    {
+        const string Reason = @"The process cannot access the file 'C:\cfg\config.json'.";
+        Exception failure = accessDenied ? new UnauthorizedAccessException(Reason) : new IOException(Reason);
+        _profileStore.LoadAll().Returns(_ => throw failure);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run(["--profile", "Skyrim"]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains("Could not read the GameKeeper configuration file", _error.ToString());
+        Assert.Contains(Reason, _error.ToString());
+        _synchronizer.DidNotReceiveWithAnyArgs().Synchronize(default!, default!, default);
+    }
+
     [Fact]
     public void Should_NotTouchTheProfileStore_When_FoldersGiven()
     {

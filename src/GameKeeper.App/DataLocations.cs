@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Abstractions;
 
 namespace GameKeeper.App;
@@ -26,44 +27,81 @@ public sealed record DataLocations(string ConfigPath, string StateDirectory)
     /// <summary>Resolves both locations.</summary>
     /// <param name="fileSystem">File system used to test for the portable folder.</param>
     /// <param name="executableDirectory">Directory containing the running executable.</param>
-    /// <param name="appDataDirectory">The roaming app-data directory.</param>
-    /// <param name="localAppDataDirectory">The local app-data directory.</param>
+    /// <param name="appDataDirectory">The roaming app-data directory, or blank when unknown.</param>
+    /// <param name="localAppDataDirectory">The local app-data directory, or blank when unknown.</param>
     /// <param name="configPathOverride">Explicit config path, or <see langword="null"/>.</param>
     /// <param name="stateDirectoryOverride">Explicit state directory, or <see langword="null"/>.</param>
-    /// <returns>The resolved locations.</returns>
-    public static DataLocations Resolve(
+    /// <param name="locations">The resolved locations, when resolution succeeds.</param>
+    /// <param name="problem">Why resolution failed and how to fix it, when it does.</param>
+    /// <returns>Whether both locations could be resolved.</returns>
+    /// <remarks>
+    /// An app-data directory matters only when a location actually falls back to it, so an
+    /// unknown one is fine in portable mode or when both overrides are given.
+    /// </remarks>
+    public static bool TryResolve(
         IFileSystem fileSystem,
         string executableDirectory,
         string appDataDirectory,
         string localAppDataDirectory,
         string? configPathOverride,
-        string? stateDirectoryOverride)
+        string? stateDirectoryOverride,
+        [NotNullWhen(true)] out DataLocations? locations,
+        [NotNullWhen(false)] out string? problem)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(executableDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(appDataDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(localAppDataDirectory);
 
         string portableDirectory = fileSystem.Path.Combine(executableDirectory, PortableDirectoryName);
         bool portable = fileSystem.Directory.Exists(portableDirectory);
 
-        string configPath = Coalesce(
+        string? configPath = Choose(
             configPathOverride,
-            portable
-                ? fileSystem.Path.Combine(portableDirectory, ConfigFileName)
-                : fileSystem.Path.Combine(appDataDirectory, AppFolderName, ConfigFileName));
+            portable,
+            () => fileSystem.Path.Combine(portableDirectory, ConfigFileName),
+            appDataDirectory,
+            () => fileSystem.Path.Combine(appDataDirectory, AppFolderName, ConfigFileName));
 
-        string stateDirectory = Coalesce(
+        string? stateDirectory = Choose(
             stateDirectoryOverride,
-            portable
-                ? fileSystem.Path.Combine(portableDirectory, StateFolderName)
-                : fileSystem.Path.Combine(localAppDataDirectory, AppFolderName, StateFolderName));
+            portable,
+            () => fileSystem.Path.Combine(portableDirectory, StateFolderName),
+            localAppDataDirectory,
+            () => fileSystem.Path.Combine(localAppDataDirectory, AppFolderName, StateFolderName));
 
-        return new DataLocations(configPath, stateDirectory);
+        if (configPath is null || stateDirectory is null)
+        {
+            locations = null;
+            problem = "Windows did not report a user app-data folder, so GameKeeper has nowhere to keep "
+                + $"its config and sync state. Create a '{PortableDirectoryName}' folder next to "
+                + "GameKeeper.exe, or pass both --config and --state-dir.";
+            return false;
+        }
+
+        locations = new DataLocations(configPath, stateDirectory);
+        problem = null;
+        return true;
     }
 
     // A blank override is treated as absent rather than as a path, so an empty value from a
-    // script or environment variable falls back instead of failing deeper in the stores.
-    private static string Coalesce(string? candidate, string fallback) =>
-        string.IsNullOrWhiteSpace(candidate) ? fallback : candidate;
+    // script or environment variable falls back instead of failing deeper in the stores. Null
+    // means the location would fall back to an app-data directory that is unknown.
+    private static string? Choose(
+        string? overridePath,
+        bool portable,
+        Func<string> portablePath,
+        string appDataBase,
+        Func<string> appDataPath)
+    {
+        if (!string.IsNullOrWhiteSpace(overridePath))
+        {
+            return overridePath;
+        }
+
+        if (portable)
+        {
+            return portablePath();
+        }
+
+        return string.IsNullOrWhiteSpace(appDataBase) ? null : appDataPath();
+    }
 }

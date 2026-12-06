@@ -246,6 +246,19 @@ public sealed class JsonProfileStoreTests
     }
 
     [Fact]
+    public void Should_ThrowNamingTheEntry_When_AProfileEntryIsNull()
+    {
+        var store = StoreWith("""
+            { "profiles": [ { "name": "P", "game": "C:\\g", "cloud": "C:\\c" }, null ] }
+            """);
+
+        var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
+
+        Assert.Contains("entry 2", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
+    }
+
+    [Fact]
     public void Should_Throw_When_ModeIsUnknown()
     {
         var store = StoreWith("""
