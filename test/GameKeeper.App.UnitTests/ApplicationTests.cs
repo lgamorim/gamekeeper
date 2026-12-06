@@ -295,6 +295,7 @@ public sealed class ApplicationTests
     public void Should_NameTheKeptCopy_When_AOneWayDeletionWasWithheldFromAnEdit(string mode, string expected)
     {
         _fileSystem.AddDirectory(GameRoot);
+        _fileSystem.AddDirectory(CloudRoot);
         _synchronizer
             .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
             .Returns(new SyncResult([new SyncedFile("slot1.sav", SyncAction.Skipped, Conflict: true)]));
@@ -303,6 +304,48 @@ public sealed class ApplicationTests
         application.Run([GameRoot, CloudRoot, "--mode", mode, "--delete", "--force"]);
 
         Assert.Contains(expected, _output.ToString());
+    }
+
+    [Theory]
+    [InlineData(FolderOverlap.SameFolder, @"The game and cloud folders are the same folder: C:\game")]
+    [InlineData(FolderOverlap.SecondInsideFirst, @"The cloud folder 'C:\game\cloud' is inside the game folder 'C:\game'")]
+    [InlineData(FolderOverlap.FirstInsideSecond, @"The game folder 'C:\game\cloud' is inside the cloud folder 'C:\game'")]
+    public void Should_FailNamingBothFolders_When_TheyOverlap(FolderOverlap overlap, string expected)
+    {
+        _fileSystem.AddDirectory(GameRoot);
+        (string first, string second) = overlap switch
+        {
+            FolderOverlap.SameFolder => (GameRoot, GameRoot),
+            FolderOverlap.SecondInsideFirst => (GameRoot, @"C:\game\cloud"),
+            _ => (@"C:\game\cloud", GameRoot),
+        };
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(_ => throw new OverlappingFoldersException(first, second, overlap));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains(expected, _error.ToString());
+    }
+
+    [Fact]
+    public void Should_LeaveNoCloudFolderBehind_When_TheFoldersOverlap()
+    {
+        const string NestedCloud = @"C:\game\cloud";
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(_ => throw new OverlappingFoldersException(
+                GameRoot, NestedCloud, FolderOverlap.SecondInsideFirst));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, NestedCloud]);
+
+        // Creating a missing folder is the engine's job, after it has vetted the pair.
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.False(_fileSystem.Directory.Exists(NestedCloud));
     }
 
     [Fact]
@@ -474,6 +517,7 @@ public sealed class ApplicationTests
     public void Should_NameSkippedFiles_When_DryRunIsOneWay(string mode)
     {
         _fileSystem.AddDirectory(GameRoot);
+        _fileSystem.AddDirectory(CloudRoot);
         _synchronizer
             .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
             .Returns(new SyncResult([new SyncedFile("newer-there.sav", SyncAction.Skipped)]));
@@ -500,15 +544,68 @@ public sealed class ApplicationTests
         Assert.DoesNotContain("save1.sav", _output.ToString());
     }
 
+    [Theory]
+    [InlineData("--dry-run")]
+    [InlineData("--mode", "up")]
+    [InlineData("--delete")]
+    public void Should_FailWithoutSyncing_When_TheCloudFolderIsAFile(params string[] extraArgs)
+    {
+        _fileSystem.AddDirectory(GameRoot);
+        _fileSystem.AddFile(CloudRoot, new MockFileData("not a folder"));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, .. extraArgs]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains(@"Cloud folder is a file, not a folder: C:\cloud", _error.ToString());
+        _synchronizer.DidNotReceiveWithAnyArgs().Synchronize(default!, default!, default);
+        Assert.True(_fileSystem.File.Exists(CloudRoot));
+    }
+
     [Fact]
-    public void Should_CreateTheCloudFolder_When_ItDoesNotExist()
+    public void Should_FailWithoutSyncing_When_ModeIsDownAndTheCloudFolderIsMissing()
     {
         _fileSystem.AddDirectory(GameRoot);
         Application application = CreateApplication();
 
-        application.Run([GameRoot, CloudRoot]);
+        int exitCode = application.Run([GameRoot, CloudRoot, "--mode", "down"]);
 
-        Assert.True(_fileSystem.Directory.Exists(CloudRoot));
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains(@"Cloud folder not found: C:\cloud", _error.ToString());
+        _synchronizer.DidNotReceiveWithAnyArgs().Synchronize(default!, default!, default);
+        Assert.False(_fileSystem.Directory.Exists(CloudRoot));
+    }
+
+    [Fact]
+    public void Should_SyncWithoutCreatingTheGameFolder_When_ModeIsDownAndTheGameFolderIsMissing()
+    {
+        _fileSystem.AddDirectory(CloudRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, "--mode", "down"]);
+
+        // Creating the missing game folder is the engine's job, inside its error handling.
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        _synchronizer.Received(1).Synchronize(
+            GameRoot, CloudRoot, Arg.Is<SyncOptions>(o => o.Mode == SyncMode.SecondToFirst));
+        Assert.False(_fileSystem.Directory.Exists(GameRoot));
+        Assert.Equal(string.Empty, _error.ToString());
+    }
+
+    [Theory]
+    [InlineData("--mode", "down")]
+    [InlineData("--mode", "down", "--dry-run")]
+    public void Should_FailWithoutSyncing_When_ModeIsDownAndTheGameFolderIsAFile(params string[] extraArgs)
+    {
+        _fileSystem.AddFile(GameRoot, new MockFileData("not a folder"));
+        _fileSystem.AddDirectory(CloudRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, .. extraArgs]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        Assert.Contains(@"Game folder is a file, not a folder: C:\game", _error.ToString());
+        _synchronizer.DidNotReceiveWithAnyArgs().Synchronize(default!, default!, default);
     }
 
     [Fact]
@@ -571,6 +668,7 @@ public sealed class ApplicationTests
     public void Should_IncludeTheSkippedCount_When_ModeIsOneWay(string mode)
     {
         _fileSystem.AddDirectory(GameRoot);
+        _fileSystem.AddDirectory(CloudRoot);
         _synchronizer
             .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
             .Returns(new SyncResult([new SyncedFile("held-back.dat", SyncAction.Skipped)]));
@@ -599,6 +697,7 @@ public sealed class ApplicationTests
     public void Should_ReflectTheMode_When_SummaryArrowIsWritten(string mode, string expectedArrow)
     {
         _fileSystem.AddDirectory(GameRoot);
+        _fileSystem.AddDirectory(CloudRoot);
         Application application = CreateApplication();
 
         application.Run([GameRoot, CloudRoot, "--mode", mode]);

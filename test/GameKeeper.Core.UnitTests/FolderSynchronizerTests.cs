@@ -219,34 +219,75 @@ public sealed class FolderSynchronizerTests
     }
 
     [Fact]
-    public void Should_DoNothing_When_BothRootsAreTheSamePath()
+    public void Should_KeepOneBaseline_When_ARootIsSpelledWithATrailingSeparator()
     {
+        // 'C:\cloud' and 'C:\cloud\' are one folder; a second spelling must not start a second,
+        // empty history that would forget everything the first one recorded.
         var fileSystem = new MockFileSystem();
         WriteFile(fileSystem, @"C:\game\save.dat", "progress", Newer);
+        fileSystem.AddDirectory(CloudRoot);
         var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
 
-        SyncResult result = synchronizer.Synchronize(GameRoot, GameRoot);
+        fileSystem.File.Delete(@"C:\game\save.dat");
+        SyncResult result = synchronizer.Synchronize(
+            GameRoot + @"\", CloudRoot + @"\", new SyncOptions { PropagateDeletions = true });
 
-        Assert.Equal("progress", fileSystem.File.ReadAllText(@"C:\game\save.dat"));
-        SyncedFile file = Assert.Single(result.Files);
-        Assert.Equal(SyncAction.None, file.Action);
+        Assert.Equal(1, result.DeletedFromSecond);
+        Assert.Single(fileSystem.Directory.GetFiles(StateDir));
     }
 
     [Theory]
-    [InlineData(SyncMode.Bidirectional)]
+    [InlineData(@"C:\game", @"C:\game", FolderOverlap.SameFolder)]
+    [InlineData(@"C:\game", @"C:\game\", FolderOverlap.SameFolder)]
+    [InlineData(@"C:\Game", @"c:\GAME", FolderOverlap.SameFolder)]
+    [InlineData(@"C:\game", @"C:\game\cloud", FolderOverlap.SecondInsideFirst)]
+    [InlineData(@"C:\game", @"c:\Game\deep\cloud\", FolderOverlap.SecondInsideFirst)]
+    [InlineData(@"C:\saves\game", @"C:\saves", FolderOverlap.FirstInsideSecond)]
+    public void Should_RefuseWithoutTouchingTheDisk_When_TheFoldersOverlap(
+        string first, string second, FolderOverlap expected)
+    {
+        // A folder synced with itself or with a folder inside it would copy itself into itself;
+        // either way the pairing is a mistake, and saying so beats a silent no-op or a run that
+        // nests a copy deeper every time.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "progress", Newer);
+        WriteFile(fileSystem, @"C:\saves\game\save.dat", "progress", Newer);
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        OverlappingFoldersException ex = Assert.Throws<OverlappingFoldersException>(
+            () => synchronizer.Synchronize(first, second));
+
+        Assert.Equal(expected, ex.Overlap);
+        Assert.False(fileSystem.Directory.Exists(@"C:\game\cloud"));
+        Assert.False(fileSystem.Directory.Exists(@"C:\game\deep"));
+        Assert.False(fileSystem.Directory.Exists(StateDir));
+    }
+
+    [Theory]
     [InlineData(SyncMode.FirstToSecond)]
     [InlineData(SyncMode.SecondToFirst)]
-    public void Should_DoNothing_When_BothRootsAreTheSamePathRegardlessOfMode(SyncMode mode)
+    public void Should_RefuseTheSameFolder_When_ModeIsOneWay(SyncMode mode)
     {
         var fileSystem = new MockFileSystem();
         WriteFile(fileSystem, @"C:\game\save.dat", "progress", Newer);
         var synchronizer = CreateSynchronizer(fileSystem);
 
-        SyncResult result = synchronizer.Synchronize(GameRoot, GameRoot, new SyncOptions { Mode = mode });
+        Assert.Throws<OverlappingFoldersException>(
+            () => synchronizer.Synchronize(GameRoot, GameRoot, new SyncOptions { Mode = mode, DryRun = true }));
+    }
 
-        Assert.Equal("progress", fileSystem.File.ReadAllText(@"C:\game\save.dat"));
-        SyncedFile file = Assert.Single(result.Files);
-        Assert.Equal(SyncAction.None, file.Action);
+    [Fact]
+    public void Should_SyncSiblings_When_OneFolderNameIsAPrefixOfTheOther()
+    {
+        // 'C:\game2' merely starts with the text 'C:\game'; it is not inside it.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "progress", Newer);
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        SyncResult result = synchronizer.Synchronize(GameRoot, @"C:\game2");
+
+        Assert.Equal(1, result.CopiedToSecond);
     }
 
     [Fact]

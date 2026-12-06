@@ -48,9 +48,18 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         ArgumentException.ThrowIfNullOrWhiteSpace(secondFolder);
         options ??= SyncOptions.Default;
 
-        // Everything downstream, including the state key, works on the normalized roots.
-        string firstRoot = _fileSystem.Path.GetFullPath(firstFolder);
-        string secondRoot = _fileSystem.Path.GetFullPath(secondFolder);
+        // Everything downstream, including the state key, works on the normalized roots. A
+        // trailing separator is trimmed (a drive root keeps its own), so 'C:\cloud' and
+        // 'C:\cloud\' are recognized as the same folder.
+        string firstRoot = _fileSystem.Path.TrimEndingDirectorySeparator(_fileSystem.Path.GetFullPath(firstFolder));
+        string secondRoot = _fileSystem.Path.TrimEndingDirectorySeparator(_fileSystem.Path.GetFullPath(secondFolder));
+
+        // Checked before anything on disk is touched: a folder paired with itself, or with a
+        // folder inside it, would be copied into itself - one level deeper on every run.
+        if (OverlapOf(firstRoot, secondRoot) is { } overlap)
+        {
+            throw new OverlappingFoldersException(firstRoot, secondRoot, overlap);
+        }
 
         // A dry run must not touch the disk at all; enumeration below tolerates a folder that
         // does not exist yet, so a real run can still preview copies into a missing root.
@@ -61,13 +70,6 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         }
 
         var filter = new PathFilter(options.IncludePatterns, options.ExcludePatterns);
-
-        if (PathComparer.Equals(firstRoot, secondRoot))
-        {
-            // Syncing a folder with itself is a no-op; recording state for it would only
-            // pollute the baseline with a nonsensical pair.
-            return BuildSelfSyncResult(firstRoot, filter);
-        }
 
         SyncManifest baseline = _stateStore.Load(firstRoot, secondRoot);
         Dictionary<string, string> firstFiles = EnumerateRelativeFiles(firstRoot, filter);
@@ -601,11 +603,30 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         }
     }
 
-    private SyncResult BuildSelfSyncResult(string root, PathFilter filter)
+    // Compares the normalized roots as text, case-insensitively like Windows. Containment is
+    // tested on a separator boundary, so 'C:\game2' is a sibling of 'C:\game', not inside it.
+    private FolderOverlap? OverlapOf(string firstRoot, string secondRoot)
     {
-        return new SyncResult(EnumerateRelativeFiles(root, filter).Keys
-            .OrderBy(path => path, PathComparer)
-            .Select(path => new SyncedFile(path, SyncAction.None)));
+        if (PathComparer.Equals(firstRoot, secondRoot))
+        {
+            return FolderOverlap.SameFolder;
+        }
+
+        if (IsInside(secondRoot, firstRoot))
+        {
+            return FolderOverlap.SecondInsideFirst;
+        }
+
+        return IsInside(firstRoot, secondRoot) ? FolderOverlap.FirstInsideSecond : null;
+    }
+
+    private bool IsInside(string candidate, string container)
+    {
+        // A drive root already ends with a separator; any other trimmed root needs one added.
+        string prefix = _fileSystem.Path.EndsInDirectorySeparator(container)
+            ? container
+            : container + _fileSystem.Path.DirectorySeparatorChar;
+        return candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private Dictionary<string, string> EnumerateRelativeFiles(string root, PathFilter filter)

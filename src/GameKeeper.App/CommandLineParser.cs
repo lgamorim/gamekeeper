@@ -303,6 +303,17 @@ public static class CommandLineParser
             return CommandLineParseResult.Failure("Both a game folder and a cloud folder are required.");
         }
 
+        // An empty or blank value (say, an unset variable in a script) names no folder at all.
+        if (string.IsNullOrWhiteSpace(game))
+        {
+            return CommandLineParseResult.Failure("The game folder cannot be empty.");
+        }
+
+        if (string.IsNullOrWhiteSpace(cloud))
+        {
+            return CommandLineParseResult.Failure("The cloud folder cannot be empty.");
+        }
+
         return CommandLineParseResult.Success(game, cloud, mode ?? SyncMode.Bidirectional, propagateDeletions);
     }
 

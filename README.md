@@ -145,7 +145,13 @@ The folders may be given positionally or by option (`--game value` or
 - One-way modes never write the source side; files they refuse to update are
   reported as skipped. When the destination copy also changed since the last
   sync, overwriting it is a conflict like any other: it is backed up first.
-- The game folder must exist; a missing cloud folder is created on first use.
+- The folder a run copies from must exist: the game folder for a two-way or
+  `up` run, the cloud folder for `down`. The other folder is created on first
+  use, so `down` can restore saves onto a fresh install before the game has
+  made its save folder. A path that names a file instead of a folder is
+  refused, and so is a pair whose folders are the same folder or where one
+  lies inside the other, since that would sync a folder into itself; each
+  exits with `1` before anything is copied.
 
 ## Profiles
 
@@ -280,7 +286,7 @@ accept.
 | Code | Meaning |
 | --- | --- |
 | `0` | The sync completed. Also returned by `--version`. |
-| `1` | The sync could not be completed — a folder was missing, a file was locked, a profile was not found, or the mass-deletion guard refused the run. |
+| `1` | The sync could not be completed — a folder was missing or unusable (a file, or overlapping the other folder), a file was locked, a profile was not found, or the mass-deletion guard refused the run. |
 | `2` | The command line was not usable. Also returned by `--help`. |
 
 **Config file.** The `profiles` array and its fields, the `%NAME%` token

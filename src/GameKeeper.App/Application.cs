@@ -173,20 +173,32 @@ public sealed class Application
 
     private int RunSync(string gameFolder, string cloudFolder, SyncOptions options, bool force)
     {
-        if (!_fileSystem.Directory.Exists(gameFolder))
+        // The folder the run copies from must exist: a missing one is far more likely a typo or
+        // an unplugged drive than an empty save. The folder it copies into may be missing - the
+        // cloud folder on a brand-new setup, or the game folder when restoring with 'down' on a
+        // fresh install - and is created as the first step of the sync.
+        bool restoresFromCloud = options.Mode == SyncMode.SecondToFirst;
+        var (sourceName, sourceFolder, targetName, targetFolder) = restoresFromCloud
+            ? ("Cloud", cloudFolder, "Game", gameFolder)
+            : ("Game", gameFolder, "Cloud", cloudFolder);
+
+        if (!_fileSystem.Directory.Exists(sourceFolder))
         {
-            _error.WriteLine($"Game folder not found: {gameFolder}");
+            _error.WriteLine($"{sourceName} folder not found: {sourceFolder}");
             return ErrorExitCode;
         }
 
-        // The cloud folder may not exist yet on a brand-new machine; creating it is the
-        // natural first step of the sync rather than an error. A dry run previews without
-        // touching the disk, so it is skipped there.
-        if (!options.DryRun)
+        // Checked even on a dry run: the preview would otherwise report a sync that cannot
+        // happen, because the folder can never be created where a file already stands.
+        if (_fileSystem.File.Exists(targetFolder))
         {
-            _fileSystem.Directory.CreateDirectory(cloudFolder);
+            _error.WriteLine($"{targetName} folder is a file, not a folder: {targetFolder}");
+            return ErrorExitCode;
         }
 
+        // A missing target folder is created by the engine: only after it has refused a pair
+        // that overlaps, and inside the error handling below, so a folder that cannot be
+        // created (an unplugged drive, say) fails this run cleanly rather than crashing it.
         try
         {
             // Propagating deletions is the only way this tool can destroy a save it was not
@@ -220,6 +232,12 @@ public sealed class Application
 
             return SuccessExitCode;
         }
+        catch (OverlappingFoldersException ex)
+        {
+            // Not a transient failure to retry: the pairing itself is wrong, so say how.
+            _error.WriteLine(DescribeOverlap(ex));
+            return ErrorExitCode;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DeletionLimitExceededException)
         {
             _error.WriteLine($"Sync failed: {ex.Message}");
@@ -228,6 +246,19 @@ public sealed class Application
             return ErrorExitCode;
         }
     }
+
+    // The engine knows the folders only as first and second; here they are the game and cloud.
+    private static string DescribeOverlap(OverlappingFoldersException ex) => ex.Overlap switch
+    {
+        FolderOverlap.SameFolder =>
+            $"The game and cloud folders are the same folder: {ex.FirstFolder}. Nothing was synced.",
+        FolderOverlap.SecondInsideFirst =>
+            $"The cloud folder '{ex.SecondFolder}' is inside the game folder '{ex.FirstFolder}', so it "
+            + "would be copied into itself. Choose folders that do not contain each other.",
+        _ =>
+            $"The game folder '{ex.FirstFolder}' is inside the cloud folder '{ex.SecondFolder}', so it "
+            + "would be copied into itself. Choose folders that do not contain each other.",
+    };
 
     /// <summary>
     /// Deletions must exceed this share of the tracked files before the guard engages, so an
@@ -432,6 +463,9 @@ public sealed class Application
         writer.WriteLine("%LOCALAPPDATA%\\GameKeeper. --config and --state-dir override either location.");
         writer.WriteLine();
         writer.WriteLine("The folders may be given positionally or by option, in any order.");
+        writer.WriteLine("The folder a run copies from must exist (the cloud folder for down, otherwise");
+        writer.WriteLine("the game folder); the other is created if missing. The two folders must not");
+        writer.WriteLine("be the same folder or contain each other.");
         writer.WriteLine("A copy changed since the last sync wins; when both changed, the newer one");
         writer.WriteLine("does. By default nothing is deleted, an edited file always survives a");
         writer.WriteLine("deletion, and anything overwritten in a conflict or deleted is first copied");

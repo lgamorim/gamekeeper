@@ -87,10 +87,17 @@ public sealed class JsonSyncStateStore : ISyncStateStore
     private string ComputeKey(string firstFolder, string secondFolder)
     {
         // The key is directional: syncing A with B records a different history than B with A.
-        string first = _fileSystem.Path.GetFullPath(firstFolder).ToLowerInvariant();
-        string second = _fileSystem.Path.GetFullPath(secondFolder).ToLowerInvariant();
+        // A trailing separator is trimmed so every spelling of one folder shares one history.
+        string first = Normalize(firstFolder);
+        string second = Normalize(secondFolder);
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{first}|{second}"));
         return Convert.ToHexString(hash)[..16].ToLowerInvariant();
+    }
+
+    private string Normalize(string folder)
+    {
+        return _fileSystem.Path.TrimEndingDirectorySeparator(_fileSystem.Path.GetFullPath(folder))
+            .ToLowerInvariant();
     }
 
     private void DiscardStagingFile(string stagingPath)

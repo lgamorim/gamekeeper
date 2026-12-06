@@ -73,6 +73,18 @@ public sealed class JsonSyncStateStoreTests
     }
 
     [Fact]
+    public void Should_FindTheSameManifest_When_AFolderIsSpelledWithATrailingSeparator()
+    {
+        var fileSystem = new MockFileSystem();
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        store.Save(GameRoot, CloudRoot, new SyncManifest([new FileState("save.dat", Timestamp, 12)]));
+
+        SyncManifest loaded = store.Load(GameRoot + @"\", CloudRoot + @"\");
+
+        Assert.True(loaded.TryGet("save.dat", out _));
+    }
+
+    [Fact]
     public void Should_ReturnEmpty_When_NoManifestExists()
     {
         var fileSystem = new MockFileSystem();

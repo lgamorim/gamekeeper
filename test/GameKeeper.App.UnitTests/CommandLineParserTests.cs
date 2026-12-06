@@ -20,6 +20,7 @@ public sealed class CommandLineParserTests
     [InlineData("--cloud", @"C:\cloud", "--game", @"C:\game")]
     [InlineData("-g", @"C:\game", "-c", @"C:\cloud")]
     [InlineData(@"--game=C:\game", @"--cloud=C:\cloud")]
+    [InlineData(@"-g=C:\game", @"-c=C:\cloud")]
     public void Should_ResolveNamedOptions_When_GivenInAnyOrderOrSyntax(params string[] args)
     {
         CommandLineParseResult result = CommandLineParser.Parse(args);
@@ -111,6 +112,49 @@ public sealed class CommandLineParserTests
 
         Assert.True(result.HasError);
         Assert.Contains("Missing value for --game", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(@"C:\game", "--cloud")]           // no following value
+    [InlineData("-c", "--game", @"C:\game")]      // value looks like another option
+    [InlineData(@"C:\game", "-c=")]               // empty short inline value
+    public void Should_Fail_When_CloudOptionValueIsMissing(params string[] args)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.True(result.HasError);
+        Assert.Contains("Missing value for --cloud", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(@"C:\saves=old", @"C:\cloud")]        // '=' in a positional
+    [InlineData(@"--game=C:\saves=old", @"C:\cloud")] // '=' inside an inline value
+    public void Should_KeepAnEqualsSignInTheFolder_When_ThePathContainsOne(params string[] args)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.False(result.HasError);
+        Assert.Equal(@"C:\saves=old", result.GameFolder);
+        Assert.Equal(@"C:\cloud", result.CloudFolder);
+    }
+
+    [Theory]
+    [InlineData("game", "", @"C:\cloud")]                 // empty positional
+    [InlineData("game", "   ", @"C:\cloud")]              // blank positional
+    [InlineData("game", "--game", "", @"C:\cloud")]       // empty separate value
+    [InlineData("cloud", @"C:\game", "")]                 // empty second positional
+    [InlineData("cloud", @"C:\game", "--cloud", "  ")]    // blank separate value
+    [InlineData("cloud", @"C:\game", "--cloud=")]         // empty inline value
+    [InlineData("game", "-g=", @"C:\cloud")]              // empty short inline value
+    [InlineData("game", "--game=   ", @"C:\cloud")]       // blank inline value
+    [InlineData("cloud", @"C:\game", "-c=  ")]            // blank short inline value
+    public void Should_Fail_When_AFolderIsEmpty(string folder, params string[] args)
+    {
+        // An empty path is never a folder; letting it through only fails later, less clearly.
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.True(result.HasError);
+        Assert.Contains(folder, result.ErrorMessage);
     }
 
     [Fact]
