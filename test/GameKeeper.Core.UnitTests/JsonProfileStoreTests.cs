@@ -7,42 +7,55 @@ public sealed class JsonProfileStoreTests
 {
     private const string ConfigPath = @"C:\config\config.json";
 
-    private static readonly Dictionary<string, string> Variables = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["OneDrive"] = @"C:\Users\me\OneDrive",
-        ["USERPROFILE"] = @"C:\Users\me",
-    };
-
-    private static PathTokenExpander NewExpander() =>
-        new(name => Variables.TryGetValue(name, out string? value) ? value : null);
-
     [Fact]
     public void Should_ReturnNoProfiles_When_FileIsMissing()
     {
-        var store = new JsonProfileStore(new MockFileSystem(), ConfigPath, NewExpander());
+        var store = new JsonProfileStore(new MockFileSystem(), ConfigPath);
 
-        Assert.Empty(store.LoadAll());
+        Assert.Empty(store.LoadAll().Profiles);
     }
 
     [Fact]
-    public void Should_ExpandTokens_When_GameAndCloudPathsUseThem()
+    public void Should_ThrowFileNotFound_When_AFileThatMustExistIsMissing()
     {
+        // A config path the user named (--config) that is missing is a typo or an unplugged
+        // drive, not "no profiles": a scheduled --all would otherwise succeed and sync nothing.
+        var store = new JsonProfileStore(new MockFileSystem(), ConfigPath, requireFile: true);
+
+        var error = Assert.Throws<FileNotFoundException>(() => store.LoadAll());
+
+        Assert.Contains(ConfigPath, error.Message);
+    }
+
+    [Fact]
+    public void Should_ReportTheConfigPath_When_AskedForItsLocation()
+    {
+        var store = new JsonProfileStore(new MockFileSystem(), ConfigPath);
+
+        Assert.Equal(ConfigPath, store.Location);
+    }
+
+    [Fact]
+    public void Should_LeaveTokensForTheRunToExpand_When_PathsUseThem()
+    {
+        // A token may be set on one PC and not another, so expanding it is the run's job: one
+        // profile's machine-specific token must not stop the file from loading.
         var store = StoreWith("""
             {
               "profiles": [
                 {
-                  "name": "Skyrim",
+                  "name": "Work",
                   "game": "%USERPROFILE%\\Documents\\My Games\\Skyrim\\Saves",
-                  "cloud": "%OneDrive%\\GameSaves\\Skyrim"
+                  "cloud": "%OneDriveCommercial%\\GameSaves\\Skyrim"
                 }
               ]
             }
             """);
 
-        SyncProfile profile = Assert.Single(store.LoadAll());
+        SyncProfile profile = Assert.Single(store.LoadAll().Profiles);
 
-        Assert.Equal(@"C:\Users\me\Documents\My Games\Skyrim\Saves", profile.Game);
-        Assert.Equal(@"C:\Users\me\OneDrive\GameSaves\Skyrim", profile.Cloud);
+        Assert.Equal(@"%USERPROFILE%\Documents\My Games\Skyrim\Saves", profile.Game);
+        Assert.Equal(@"%OneDriveCommercial%\GameSaves\Skyrim", profile.Cloud);
     }
 
     [Fact]
@@ -56,48 +69,10 @@ public sealed class JsonProfileStoreTests
             }
             """);
 
-        SyncProfile profile = Assert.Single(store.LoadAll());
+        SyncProfile profile = Assert.Single(store.LoadAll().Profiles);
 
         Assert.Equal(@"D:\Games\A", profile.Game);
         Assert.Equal(@"E:\Cloud\A", profile.Cloud);
-    }
-
-    [Fact]
-    public void Should_NameProfileAndField_When_ATokenIsUnknown()
-    {
-        // Passing '%NOPE%' through would have the cloud folder created under that literal name.
-        var store = StoreWith("""
-            {
-              "profiles": [
-                { "name": "Skyrim", "game": "C:\\g", "cloud": "%NOPE%\\Saves" }
-              ]
-            }
-            """);
-
-        var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
-
-        Assert.Contains("NOPE", error.Message);
-        Assert.Contains("Skyrim", error.Message);
-        Assert.Contains("cloud", error.Message);
-        Assert.Contains(ConfigPath, error.Message);
-    }
-
-    [Fact]
-    public void Should_NotExpandTokens_When_TheyAppearInPatterns()
-    {
-        // Include and exclude are relative-path globs, not locations, so a '%' in one is
-        // matched literally rather than treated as a token that must resolve.
-        var store = StoreWith("""
-            {
-              "profiles": [
-                { "name": "A", "game": "C:\\g", "cloud": "C:\\c", "exclude": [ "%NOPE%*" ] }
-              ]
-            }
-            """);
-
-        SyncProfile profile = Assert.Single(store.LoadAll());
-
-        Assert.Equal(["%NOPE%*"], profile.Exclude);
     }
 
     [Fact]
@@ -121,7 +96,7 @@ public sealed class JsonProfileStoreTests
             }
             """);
 
-        SyncProfile profile = Assert.Single(store.LoadAll());
+        SyncProfile profile = Assert.Single(store.LoadAll().Profiles);
 
         Assert.Equal("Witcher3", profile.Name);
         Assert.Equal(@"C:\Games\Witcher3\saves", profile.Game);
@@ -135,6 +110,57 @@ public sealed class JsonProfileStoreTests
     }
 
     [Fact]
+    public void Should_NotWarn_When_EverySettingIsKnown()
+    {
+        var store = StoreWith("""
+            {
+              "profiles": [
+                {
+                  "name": "P", "game": "C:\\g", "cloud": "C:\\c", "mode": "up", "delete": true,
+                  "backup": false, "keepBackups": 3, "include": [ "*.sav" ], "exclude": [ "*.log" ]
+                }
+              ]
+            }
+            """);
+
+        Assert.Empty(store.LoadAll().Warnings);
+    }
+
+    [Fact]
+    public void Should_WarnAndUseTheDefault_When_AProfileHasAnUnknownSetting()
+    {
+        // A misspelt key used to vanish silently: 'keep-backups': 0 kept 10 backups, not all.
+        var store = StoreWith("""
+            { "profiles": [ { "name": "Skyrim", "game": "C:\\g", "cloud": "C:\\c", "keep-backups": 0 } ] }
+            """);
+
+        ProfileConfiguration configuration = store.LoadAll();
+
+        Assert.Equal(SyncOptions.Default.KeepBackups, Assert.Single(configuration.Profiles).KeepBackups);
+        string warning = Assert.Single(configuration.Warnings);
+        Assert.Contains("'Skyrim'", warning);
+        Assert.Contains("'keep-backups'", warning);
+        Assert.Contains("keepBackups", warning);    // the list of settings it may have meant
+        Assert.Contains(ConfigPath, warning);
+    }
+
+    [Fact]
+    public void Should_Warn_When_TheFileHasAnUnknownTopLevelSetting()
+    {
+        var store = StoreWith("""
+            { "profile": [ ], "profiles": [ { "name": "P", "game": "C:\\g", "cloud": "C:\\c" } ] }
+            """);
+
+        ProfileConfiguration configuration = store.LoadAll();
+
+        Assert.Single(configuration.Profiles);
+        string warning = Assert.Single(configuration.Warnings);
+        Assert.Contains("'profile'", warning);
+        Assert.Contains("'profiles'", warning);
+        Assert.Contains(ConfigPath, warning);
+    }
+
+    [Fact]
     public void Should_KeepEveryBackup_When_KeepBackupsIsZero()
     {
         // Zero is a meaningful setting, not a missing one, so it must survive the default.
@@ -142,7 +168,7 @@ public sealed class JsonProfileStoreTests
             { "profiles": [ { "name": "P", "game": "C:\\g", "cloud": "C:\\c", "keepBackups": 0 } ] }
             """);
 
-        Assert.Equal(0, Assert.Single(store.LoadAll()).KeepBackups);
+        Assert.Equal(0, Assert.Single(store.LoadAll().Profiles).KeepBackups);
     }
 
     [Fact]
@@ -154,7 +180,9 @@ public sealed class JsonProfileStoreTests
 
         var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
 
+        Assert.Contains("Profile 'P'", error.Message);
         Assert.Contains("keepBackups", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
     }
 
     [Fact]
@@ -168,7 +196,7 @@ public sealed class JsonProfileStoreTests
             }
             """);
 
-        SyncProfile profile = Assert.Single(store.LoadAll());
+        SyncProfile profile = Assert.Single(store.LoadAll().Profiles);
 
         Assert.Empty(profile.Include);
     }
@@ -180,7 +208,7 @@ public sealed class JsonProfileStoreTests
             { "profiles": [ { "name": "Minimal", "game": "C:\\g", "cloud": "C:\\c" } ] }
             """);
 
-        SyncProfile profile = Assert.Single(store.LoadAll());
+        SyncProfile profile = Assert.Single(store.LoadAll().Profiles);
 
         Assert.Equal(SyncMode.Bidirectional, profile.Mode);
         Assert.False(profile.PropagateDeletions);
@@ -196,7 +224,7 @@ public sealed class JsonProfileStoreTests
             { "Profiles": [ { "Name": "P", "Game": "C:\\g", "Cloud": "C:\\c" } ] }
             """);
 
-        Assert.Equal("P", Assert.Single(store.LoadAll()).Name);
+        Assert.Equal("P", Assert.Single(store.LoadAll().Profiles).Name);
     }
 
     [Fact]
@@ -211,7 +239,7 @@ public sealed class JsonProfileStoreTests
             }
             """);
 
-        Assert.Equal("P", Assert.Single(store.LoadAll()).Name);
+        Assert.Equal("P", Assert.Single(store.LoadAll().Profiles).Name);
     }
 
     [Fact]
@@ -219,7 +247,7 @@ public sealed class JsonProfileStoreTests
     {
         var store = StoreWith("{ }");
 
-        Assert.Empty(store.LoadAll());
+        Assert.Empty(store.LoadAll().Profiles);
     }
 
     [Fact]
@@ -229,7 +257,27 @@ public sealed class JsonProfileStoreTests
 
         var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
 
-        Assert.Contains("not valid JSON", error.Message);
+        Assert.Contains("line 1", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
+    }
+
+    [Fact]
+    public void Should_NameTheLineAndValue_When_AValueHasTheWrongType()
+    {
+        // The JSON is well formed; the value is text where a list of patterns belongs.
+        var store = StoreWith("""
+            {
+              "profiles": [
+                { "name": "P", "game": "C:\\g", "cloud": "C:\\c", "include": "*.sav" }
+              ]
+            }
+            """);
+
+        var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
+
+        Assert.Contains("line 3", error.Message);
+        Assert.Contains("$.profiles[0].include", error.Message);
+        Assert.Contains("wrong type", error.Message);
         Assert.Contains(ConfigPath, error.Message);
     }
 
@@ -242,7 +290,23 @@ public sealed class JsonProfileStoreTests
 
         var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
 
+        Assert.Contains("Profile 'NoGame'", error.Message);
         Assert.Contains("'game'", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
+    }
+
+    [Fact]
+    public void Should_NameTheEntryByPosition_When_AProfileHasNoName()
+    {
+        var store = StoreWith("""
+            { "profiles": [ { "name": "A", "game": "C:\\g", "cloud": "C:\\c" }, { "game": "C:\\g", "cloud": "C:\\c" } ] }
+            """);
+
+        var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
+
+        Assert.Contains("Profile entry 2", error.Message);
+        Assert.Contains("'name'", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
     }
 
     [Fact]
@@ -267,7 +331,10 @@ public sealed class JsonProfileStoreTests
 
         var error = Assert.Throws<InvalidDataException>(() => store.LoadAll());
 
+        Assert.Contains("Profile 'P'", error.Message);
+        Assert.Contains("'mode'", error.Message);
         Assert.Contains("sideways", error.Message);
+        Assert.Contains(ConfigPath, error.Message);
     }
 
     [Fact]
@@ -275,15 +342,14 @@ public sealed class JsonProfileStoreTests
     {
         var fileSystem = new MockFileSystem();
 
-        Assert.Throws<ArgumentNullException>(() => new JsonProfileStore(null!, ConfigPath, NewExpander()));
-        Assert.Throws<ArgumentException>(() => new JsonProfileStore(fileSystem, " ", NewExpander()));
-        Assert.Throws<ArgumentNullException>(() => new JsonProfileStore(fileSystem, ConfigPath, null!));
+        Assert.Throws<ArgumentNullException>(() => new JsonProfileStore(null!, ConfigPath));
+        Assert.Throws<ArgumentException>(() => new JsonProfileStore(fileSystem, " "));
     }
 
     private static JsonProfileStore StoreWith(string json)
     {
         var fileSystem = new MockFileSystem();
         fileSystem.AddFile(ConfigPath, new MockFileData(json));
-        return new JsonProfileStore(fileSystem, ConfigPath, NewExpander());
+        return new JsonProfileStore(fileSystem, ConfigPath);
     }
 }

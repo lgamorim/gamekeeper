@@ -89,6 +89,33 @@ public sealed class PathTokenExpanderTests
         Assert.Equal(@"C:\100%\saves", Expand(@"C:\100%\saves"));
     }
 
+    [Theory]
+    [InlineData(@"D:\Saves 50%\Run 100%")]      // a path separator between the two
+    [InlineData(@"D:\Saves\50% off 100% fun")]  // whitespace between the two
+    [InlineData(@"D:\Saves\a%b:c%d")]           // a colon between the two
+    [InlineData(@"D:\Saves\a%b/c%d")]
+    public void Should_KeepPercentSignsLiteral_When_WhatTheyEncloseCannotBeAName(string path)
+    {
+        // Variable names never hold these characters, but a path between two literal percent
+        // signs almost always does, so such a pair is not taken for a token that must resolve.
+        Assert.Equal(path, Expand(path));
+    }
+
+    [Fact]
+    public void Should_StillExpandALaterToken_When_AnEarlierPercentIsLiteral()
+    {
+        Assert.Equal(@"D:\100%\C:\Users\me\OneDrive", Expand(@"D:\100%\%OneDrive%"));
+    }
+
+    [Fact]
+    public void Should_ExpandNamesWithParentheses_When_WindowsDefinesThem()
+    {
+        var expander = new PathTokenExpander(name => name == "ProgramFiles(x86)" ? @"C:\Program Files (x86)" : null);
+
+        Assert.True(expander.TryExpand(@"%ProgramFiles(x86)%\Game", out string expanded, out _));
+        Assert.Equal(@"C:\Program Files (x86)\Game", expanded);
+    }
+
     [Fact]
     public void Should_LeaveEmptyMarkerAlone_When_TwoPercentsAreAdjacent()
     {

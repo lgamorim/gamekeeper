@@ -20,7 +20,7 @@ plan and scope: see `ROADMAP.md`.
   `2` unusable command line; reserved on-disk names `.gamekeeper-backups`
   (backup folder), `.gamekeeper-tmp` (staging suffix), and the data
   locations: a `GameKeeper-data` folder next to the exe opts into portable
-  mode (`config.json` + `state\` inside it), otherwise the profile config is
+  mode (`config.json` + `state\<PC name>\` inside it), otherwise the profile config is
   `%APPDATA%\GameKeeper\config.json` and sync state
   `%LOCALAPPDATA%\GameKeeper\state`; the `config.json` schema (`profiles`
   array with `name`/`game`/`cloud` + optional `mode`/`delete`/`backup`/

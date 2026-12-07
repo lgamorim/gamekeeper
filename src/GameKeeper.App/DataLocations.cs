@@ -12,6 +12,11 @@ namespace GameKeeper.App;
 /// if present; otherwise the per-user app-data folders. The portable folder is opt-in by simply
 /// creating it, which keeps a copy of the tool entirely self-contained (and its data visible)
 /// without disturbing installs that already store state under app data.
+/// <para>
+/// Sync state records what one PC last saw, so in portable mode, where the folder may travel
+/// on a USB stick, each PC keeps its state in its own subfolder named after it. Sharing one
+/// baseline would make files a PC never had look deleted from it.
+/// </para>
 /// </remarks>
 /// <param name="ConfigPath">Full path to the profile config file.</param>
 /// <param name="StateDirectory">Full path to the directory holding sync-state manifests.</param>
@@ -27,6 +32,7 @@ public sealed record DataLocations(string ConfigPath, string StateDirectory)
     /// <summary>Resolves both locations.</summary>
     /// <param name="fileSystem">File system used to test for the portable folder.</param>
     /// <param name="executableDirectory">Directory containing the running executable.</param>
+    /// <param name="machineName">This PC's name, which keys its portable sync state.</param>
     /// <param name="appDataDirectory">The roaming app-data directory, or blank when unknown.</param>
     /// <param name="localAppDataDirectory">The local app-data directory, or blank when unknown.</param>
     /// <param name="configPathOverride">Explicit config path, or <see langword="null"/>.</param>
@@ -41,6 +47,7 @@ public sealed record DataLocations(string ConfigPath, string StateDirectory)
     public static bool TryResolve(
         IFileSystem fileSystem,
         string executableDirectory,
+        string machineName,
         string appDataDirectory,
         string localAppDataDirectory,
         string? configPathOverride,
@@ -50,6 +57,7 @@ public sealed record DataLocations(string ConfigPath, string StateDirectory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(executableDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(machineName);
 
         string portableDirectory = fileSystem.Path.Combine(executableDirectory, PortableDirectoryName);
         bool portable = fileSystem.Directory.Exists(portableDirectory);
@@ -64,7 +72,7 @@ public sealed record DataLocations(string ConfigPath, string StateDirectory)
         string? stateDirectory = Choose(
             stateDirectoryOverride,
             portable,
-            () => fileSystem.Path.Combine(portableDirectory, StateFolderName),
+            () => fileSystem.Path.Combine(portableDirectory, StateFolderName, machineName),
             localAppDataDirectory,
             () => fileSystem.Path.Combine(localAppDataDirectory, AppFolderName, StateFolderName));
 

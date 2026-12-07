@@ -288,7 +288,7 @@ public sealed class ApplicationGuardTests
     }
 
     private Application CreateApplication() =>
-        new(_synchronizer, _fileSystem, Substitute.For<IProfileStore>(), _output, _error);
+        new(_synchronizer, _fileSystem, Substitute.For<IProfileStore>(), new PathTokenExpander(_ => null), _output, _error);
 
     /// <summary>
     /// A preview result describing <paramref name="deletions"/> deletions out of

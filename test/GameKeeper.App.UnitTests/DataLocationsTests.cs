@@ -8,6 +8,7 @@ public sealed class DataLocationsTests
     private const string ExeDirectory = @"C:\tools\gamekeeper";
     private const string AppData = @"C:\Users\me\AppData\Roaming";
     private const string LocalAppData = @"C:\Users\me\AppData\Local";
+    private const string MachineName = "PC-ONE";
 
     [Fact]
     public void Should_UseAppDataPaths_When_NoPortableFolderExists()
@@ -29,7 +30,23 @@ public sealed class DataLocationsTests
         DataLocations locations = Resolve(fileSystem);
 
         Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\config.json", locations.ConfigPath);
-        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state", locations.StateDirectory);
+        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state\PC-ONE", locations.StateDirectory);
+    }
+
+    [Fact]
+    public void Should_KeepEachPcsStateApart_When_ThePortableFolderMovesBetweenThem()
+    {
+        // Sync state records what one PC last saw. Shared through a USB stick, a baseline from
+        // another PC would make files this PC never had look deleted.
+        var fileSystem = new MockFileSystem();
+        fileSystem.Directory.CreateDirectory(@"C:\tools\gamekeeper\GameKeeper-data");
+
+        DataLocations first = Resolve(fileSystem, machineName: "PC-ONE");
+        DataLocations second = Resolve(fileSystem, machineName: "PC-TWO");
+
+        Assert.Equal(first.ConfigPath, second.ConfigPath);
+        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state\PC-ONE", first.StateDirectory);
+        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state\PC-TWO", second.StateDirectory);
     }
 
     [Fact]
@@ -42,7 +59,7 @@ public sealed class DataLocationsTests
 
         Assert.Equal(@"D:\saves\my-config.json", locations.ConfigPath);
         // The state directory is independent: it still follows the portable folder.
-        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state", locations.StateDirectory);
+        Assert.Equal(@"C:\tools\gamekeeper\GameKeeper-data\state\PC-ONE", locations.StateDirectory);
     }
 
     [Fact]
@@ -108,7 +125,7 @@ public sealed class DataLocationsTests
     public void Should_Throw_When_FileSystemIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => DataLocations.TryResolve(null!, ExeDirectory, AppData, LocalAppData, null, null, out _, out _));
+            () => DataLocations.TryResolve(null!, ExeDirectory, MachineName, AppData, LocalAppData, null, null, out _, out _));
     }
 
     [Fact]
@@ -117,7 +134,16 @@ public sealed class DataLocationsTests
         var fileSystem = new MockFileSystem();
 
         Assert.Throws<ArgumentException>(
-            () => DataLocations.TryResolve(fileSystem, " ", AppData, LocalAppData, null, null, out _, out _));
+            () => DataLocations.TryResolve(fileSystem, " ", MachineName, AppData, LocalAppData, null, null, out _, out _));
+    }
+
+    [Fact]
+    public void Should_Throw_When_TheMachineNameIsBlank()
+    {
+        var fileSystem = new MockFileSystem();
+
+        Assert.Throws<ArgumentException>(
+            () => DataLocations.TryResolve(fileSystem, ExeDirectory, " ", AppData, LocalAppData, null, null, out _, out _));
     }
 
     [Theory]
@@ -133,7 +159,7 @@ public sealed class DataLocationsTests
         }
 
         bool resolved = DataLocations.TryResolve(
-            fileSystem, ExeDirectory, "", " ", configOverride, stateOverride, out DataLocations? locations, out _);
+            fileSystem, ExeDirectory, MachineName, "", " ", configOverride, stateOverride, out DataLocations? locations, out _);
 
         Assert.True(resolved);
         Assert.NotNull(locations);
@@ -149,7 +175,7 @@ public sealed class DataLocationsTests
         var fileSystem = new MockFileSystem();
 
         bool resolved = DataLocations.TryResolve(
-            fileSystem, ExeDirectory, appData, localAppData, configOverride, null, out _, out string? problem);
+            fileSystem, ExeDirectory, MachineName, appData, localAppData, configOverride, null, out _, out string? problem);
 
         Assert.False(resolved);
         Assert.NotNull(problem);
@@ -161,10 +187,11 @@ public sealed class DataLocationsTests
     private static DataLocations Resolve(
         MockFileSystem fileSystem,
         string? configOverride = null,
-        string? stateOverride = null)
+        string? stateOverride = null,
+        string machineName = MachineName)
     {
         bool resolved = DataLocations.TryResolve(
-            fileSystem, ExeDirectory, AppData, LocalAppData, configOverride, stateOverride,
+            fileSystem, ExeDirectory, machineName, AppData, LocalAppData, configOverride, stateOverride,
             out DataLocations? locations, out string? problem);
         Assert.True(resolved, problem);
 

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Abstractions;
 using GameKeeper.Core;
 
@@ -22,6 +23,7 @@ public sealed class Application
     private readonly IFolderSynchronizer _synchronizer;
     private readonly IFileSystem _fileSystem;
     private readonly IProfileStore _profileStore;
+    private readonly PathTokenExpander _expander;
     private readonly TextWriter _output;
     private readonly TextWriter _error;
 
@@ -29,23 +31,27 @@ public sealed class Application
     /// <param name="synchronizer">The engine that syncs the two folders.</param>
     /// <param name="fileSystem">The file system used to validate the supplied folders.</param>
     /// <param name="profileStore">The store of saved sync profiles.</param>
+    /// <param name="expander">Expands <c>%NAME%</c> tokens in a profile's folders on this PC.</param>
     /// <param name="output">Where normal output is written.</param>
     /// <param name="error">Where error and usage messages are written.</param>
     public Application(
         IFolderSynchronizer synchronizer,
         IFileSystem fileSystem,
         IProfileStore profileStore,
+        PathTokenExpander expander,
         TextWriter output,
         TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(synchronizer);
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(profileStore);
+        ArgumentNullException.ThrowIfNull(expander);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
         _synchronizer = synchronizer;
         _fileSystem = fileSystem;
         _profileStore = profileStore;
+        _expander = expander;
         _output = output;
         _error = error;
     }
@@ -113,10 +119,10 @@ public sealed class Application
 
     private int RunProfiles(CommandLineParseResult parsed)
     {
-        IReadOnlyList<SyncProfile> profiles;
+        ProfileConfiguration configuration;
         try
         {
-            profiles = _profileStore.LoadAll();
+            configuration = _profileStore.LoadAll();
         }
         catch (InvalidDataException ex)
         {
@@ -131,11 +137,22 @@ public sealed class Application
             return ErrorExitCode;
         }
 
+        foreach (string warning in configuration.Warnings)
+        {
+            _error.WriteLine($"Warning: {warning}");
+        }
+
+        IReadOnlyList<SyncProfile> profiles = configuration.Profiles;
+        if (!ReportSharedNames(profiles, parsed.RunAllProfiles ? null : parsed.ProfileName))
+        {
+            return ErrorExitCode;
+        }
+
         if (parsed.RunAllProfiles)
         {
             if (profiles.Count == 0)
             {
-                _output.WriteLine("No profiles are configured.");
+                _output.WriteLine($"No profiles are configured in {_profileStore.Location}");
                 return SuccessExitCode;
             }
 
@@ -154,17 +171,48 @@ public sealed class Application
             p => string.Equals(p.Name, parsed.ProfileName, StringComparison.OrdinalIgnoreCase));
         if (match is null)
         {
-            _error.WriteLine($"Profile not found: {parsed.ProfileName}");
+            _error.WriteLine($"Profile not found: {parsed.ProfileName} (looked in {_profileStore.Location})");
             return ErrorExitCode;
         }
 
         return RunProfile(match, parsed);
     }
 
+    // Names match case-insensitively, so two profiles whose names differ only in case cannot
+    // be told apart by --profile. Running one of them would be a guess, so that is refused;
+    // otherwise they are reported and still run, as a file that worked before keeps working.
+    // Returns false when the requested name is one of them.
+    private bool ReportSharedNames(IReadOnlyList<SyncProfile> profiles, string? requestedName)
+    {
+        foreach (IGrouping<string, SyncProfile> shared in profiles
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1))
+        {
+            string problem = $"{shared.Count()} profiles are named '{shared.Key}' in {_profileStore.Location}";
+            if (string.Equals(shared.Key, requestedName, StringComparison.OrdinalIgnoreCase))
+            {
+                _error.WriteLine(
+                    $"{problem}, so --profile cannot tell which one to run; rename them so each name is unique.");
+                return false;
+            }
+
+            _error.WriteLine(
+                $"Warning: {problem}; --profile cannot choose between them, so rename them so each name is unique.");
+        }
+
+        return true;
+    }
+
     private int RunProfile(SyncProfile profile, CommandLineParseResult parsed)
     {
         // Printed before anything can go wrong, so whatever follows is attributable to it.
         _output.WriteLine($"Profile '{profile.Name}':");
+        if (!TryResolveFolder(profile, profile.Game, "game", out string? gameFolder)
+            || !TryResolveFolder(profile, profile.Cloud, "cloud", out string? cloudFolder))
+        {
+            return ErrorExitCode;
+        }
+
         var options = new SyncOptions
         {
             Mode = profile.Mode,
@@ -176,7 +224,39 @@ public sealed class Application
             DryRun = parsed.DryRun,
         };
         return RunSync(
-            profile.Game, profile.Cloud, options, parsed.Force, parsed.RunAllProfiles ? profile.Name : null);
+            gameFolder, cloudFolder, options, parsed.Force, parsed.RunAllProfiles ? profile.Name : null);
+    }
+
+    // Expanded here, when the profile runs, because a token may be set on one PC and not
+    // another: one profile's unset token must not stop the others. One that cannot be resolved
+    // is refused rather than passed through, as the path would otherwise be taken literally -
+    // for the cloud folder, a real folder called '%NOPE%' would be created and synced into.
+    // A folder that is still not a full path once expanded is refused too: it would resolve
+    // against wherever GameKeeper was started (C:\Windows\System32 for a scheduled task), and
+    // a missing cloud folder would be created there.
+    private bool TryResolveFolder(
+        SyncProfile profile, string path, string field, [NotNullWhen(true)] out string? folder)
+    {
+        folder = null;
+        if (!_expander.TryExpand(path, out string expanded, out string? unresolved))
+        {
+            _error.WriteLine(
+                $"Profile '{profile.Name}' uses %{unresolved}% in its '{field}', which is not set on this "
+                + $"machine: {_profileStore.Location}");
+            return false;
+        }
+
+        if (!_fileSystem.Path.IsPathFullyQualified(expanded))
+        {
+            _error.WriteLine(
+                $"Profile '{profile.Name}' has '{expanded}' as its '{field}', which is not a full path, so it "
+                + @"would depend on where GameKeeper is started. Use a full path such as D:\Saves, or one that "
+                + $@"starts with a token such as %OneDrive%\Saves: {_profileStore.Location}");
+            return false;
+        }
+
+        folder = expanded;
+        return true;
     }
 
     // profileUnderAll names the profile when it runs as part of --all, where advice to re-run
@@ -473,7 +553,8 @@ public sealed class Application
         writer.WriteLine("  -n, --dry-run             Preview the actions without changing any files.");
         writer.WriteLine("  -p, --profile <name>      Sync the named profile from the config file.");
         writer.WriteLine("      --all                 Sync every profile in the config file.");
-        writer.WriteLine("      --config <path>       Use this profile config file instead of the default.");
+        writer.WriteLine("      --config <path>       Use this profile config file (which must exist)");
+        writer.WriteLine("                            instead of the default.");
         writer.WriteLine("      --state-dir <path>    Keep sync state here instead of the default.");
         writer.WriteLine("      --version             Show the version and commit, then exit.");
         writer.WriteLine("  -h, --help                Show this help.");
@@ -482,11 +563,13 @@ public sealed class Application
         writer.WriteLine("name, game, and cloud, and may set mode, delete, backup, keepBackups, include,");
         writer.WriteLine("and exclude. Those settings come from the file, so a profile run cannot also");
         writer.WriteLine("take the folder options above; only --dry-run, --force, --config and");
-        writer.WriteLine("--state-dir may accompany it.");
+        writer.WriteLine("--state-dir may accompany it. %NAME% tokens in game and cloud are replaced");
+        writer.WriteLine("with this PC's environment variables, and the result must be a full path.");
         writer.WriteLine();
         writer.WriteLine($"Config and sync state live in a '{DataLocations.PortableDirectoryName}' folder next to GameKeeper.exe");
-        writer.WriteLine("if you create one (portable mode); otherwise under %APPDATA%\\GameKeeper and");
-        writer.WriteLine("%LOCALAPPDATA%\\GameKeeper. --config and --state-dir override either location.");
+        writer.WriteLine("if you create one (portable mode, with sync state kept per PC); otherwise");
+        writer.WriteLine("under %APPDATA%\\GameKeeper and %LOCALAPPDATA%\\GameKeeper. --config and");
+        writer.WriteLine("--state-dir override either location.");
         writer.WriteLine();
         writer.WriteLine("The folders may be given positionally or by option, in any order.");
         writer.WriteLine("The folder a run copies from must exist (the cloud folder for down, otherwise");

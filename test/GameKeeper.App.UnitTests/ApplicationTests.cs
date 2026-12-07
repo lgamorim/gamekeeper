@@ -12,6 +12,7 @@ public sealed class ApplicationTests
 
     private readonly IFolderSynchronizer _synchronizer = Substitute.For<IFolderSynchronizer>();
     private readonly IProfileStore _profileStore = Substitute.For<IProfileStore>();
+    private readonly PathTokenExpander _expander = new(_ => null);
     private readonly MockFileSystem _fileSystem = new();
     private readonly StringWriter _output = new();
     private readonly StringWriter _error = new();
@@ -24,34 +25,34 @@ public sealed class ApplicationTests
     }
 
     private Application CreateApplication() =>
-        new(_synchronizer, _fileSystem, _profileStore, _output, _error);
+        new(_synchronizer, _fileSystem, _profileStore, _expander, _output, _error);
 
     [Fact]
     public void Should_Throw_When_SynchronizerIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => new Application(null!, _fileSystem, _profileStore, _output, _error));
+            () => new Application(null!, _fileSystem, _profileStore, _expander, _output, _error));
     }
 
     [Fact]
     public void Should_Throw_When_FileSystemIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => new Application(_synchronizer, null!, _profileStore, _output, _error));
+            () => new Application(_synchronizer, null!, _profileStore, _expander, _output, _error));
     }
 
     [Fact]
     public void Should_Throw_When_OutputIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => new Application(_synchronizer, _fileSystem, _profileStore, null!, _error));
+            () => new Application(_synchronizer, _fileSystem, _profileStore, _expander, null!, _error));
     }
 
     [Fact]
     public void Should_Throw_When_ErrorIsNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => new Application(_synchronizer, _fileSystem, _profileStore, _output, null!));
+            () => new Application(_synchronizer, _fileSystem, _profileStore, _expander, _output, null!));
     }
 
     [Fact]

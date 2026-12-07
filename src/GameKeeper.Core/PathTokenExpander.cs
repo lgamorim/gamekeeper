@@ -11,10 +11,17 @@ namespace GameKeeper.Core;
 /// user signs into, where <c>C:\Users\me\OneDrive\GameSaves\Skyrim</c> resolves on exactly one.
 /// A token whose value is unknown is reported rather than passed through, because a path still
 /// containing <c>%NOPE%</c> would be taken for a folder name and created as one.
+/// <para>
+/// Only text that could be a variable name counts as a token: two percent signs with a path
+/// separator, colon, or whitespace between them are kept as literal characters, since a path
+/// such as <c>D:\Saves 50%\Run 100%</c> is far likelier than a variable with such a name.
+/// </para>
 /// </remarks>
 public sealed class PathTokenExpander
 {
     private const char TokenMarker = '%';
+
+    private static readonly char[] NeverInAName = ['\\', '/', ':'];
 
     private readonly Func<string, string?> _lookup;
 
@@ -56,16 +63,17 @@ public sealed class PathTokenExpander
 
             int closing = value.IndexOf(TokenMarker, index + 1);
 
-            // No closing marker, or '%%' with nothing between: not a token, so keep the
-            // character verbatim - a folder name may legitimately contain a percent sign.
-            if (closing < 0 || closing == index + 1)
+            // No closing marker, or nothing between the two that could be a name: not a token,
+            // so keep the character verbatim - a folder name may legitimately contain a
+            // percent sign. The closing one is looked at again as a possible opening.
+            string name = closing < 0 ? "" : value[(index + 1)..closing];
+            if (!CouldBeAName(name))
             {
                 builder.Append(current);
                 index++;
                 continue;
             }
 
-            string name = value[(index + 1)..closing];
             string? resolved = _lookup(name);
             if (string.IsNullOrWhiteSpace(resolved))
             {
@@ -80,4 +88,7 @@ public sealed class PathTokenExpander
         expanded = builder.ToString();
         return true;
     }
+
+    private static bool CouldBeAName(string name) =>
+        name.Length > 0 && name.IndexOfAny(NeverInAName) < 0 && !name.Any(char.IsWhiteSpace);
 }

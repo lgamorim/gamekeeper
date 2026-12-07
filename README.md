@@ -5,9 +5,10 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.1`. `1.0.0` shipped after a soak with real Steam
-> saves across three machines; `1.0.1` closes data-loss edge cases found in a
-> later code review. The full surface: a sync engine (change-wins copying with a
+> **Status:** stable — `1.0.5`. `1.0.0` shipped after a soak with real Steam
+> saves across three machines; the patch releases since close data-loss edge
+> cases and harden folder, config and profile handling found in a later code
+> review. The full surface: a sync engine (change-wins copying with a
 > recorded baseline) in two-way and one-way modes, opt-in deletion
 > propagation, conflict reporting, automatic backups with pruning, a
 > mass-deletion guard, include/exclude filters, a full dry-run preview, named
@@ -190,12 +191,17 @@ matching command-line option defaults to:
 ```
 
 Property names are matched case-insensitively, and comments and trailing
-commas are tolerated, so the file is forgiving to hand-edit.
+commas are tolerated, so the file is forgiving to hand-edit. A setting
+GameKeeper doesn't know — a typo like `keep-backups` for `keepBackups` — is
+ignored with a warning naming the profile and the key, so the run still goes
+ahead but the setting's default no longer applies without you noticing. An
+invalid file is reported with the profile and field at fault, or the line and
+position for malformed JSON or a value of the wrong type.
 
 ### Paths that work on any machine
 
 The `game` and `cloud` paths may use `%NAME%` tokens, which are replaced with
-that machine's environment variables when the profile is read. This is what
+that machine's environment variables when the profile runs. This is what
 lets a single config file be shared between computers:
 `C:\Users\me\OneDrive\...` names one PC's version of a folder, while
 `%OneDrive%\...` names the same folder on all of them.
@@ -209,11 +215,18 @@ lets a single config file be shared between computers:
 
 Any environment variable works, not just these, and names are
 case-insensitive. If a token isn't set on the machine you're running from,
-GameKeeper stops and names it rather than carrying on — otherwise the path
+that profile stops and names it rather than carrying on — otherwise the path
 would be taken literally and you'd end up syncing into a folder actually
-called `%OneDrive%`. Tokens are expanded in `game` and `cloud` only; `include`
-and `exclude` are patterns rather than locations, so a `%` in one is matched
-literally.
+called `%OneDrive%`. Other profiles are unaffected, so a work profile using
+`%OneDriveCommercial%` doesn't block the rest on a home PC. Tokens are
+expanded in `game` and `cloud` only; `include` and `exclude` are patterns
+rather than locations, so a `%` in one is matched literally.
+
+Two `%` signs form a token only when what's between them could be a variable
+name: a `\`, `/`, `:`, or space in between means they're ordinary characters,
+so `D:\Saves 50%\Run 100%` is taken as written. Once expanded, each path must
+be a full one, such as `D:\Saves` or `%OneDrive%\Saves`; a relative path is
+refused, since it would depend on where GameKeeper happened to be started.
 
 ### Running profiles
 
@@ -225,7 +238,9 @@ GameKeeper --all
 Profile names match case-insensitively. `--all` runs every profile in file
 order, printing a `Profile 'Name':` header before each summary; one profile
 failing (a locked save, say) doesn't stop the rest, and the exit code is the
-worst of the lot.
+worst of the lot. Give each profile its own name: names that differ only in
+case can't be told apart, so `--profile` refuses to guess between them, while
+other runs warn about them and carry on.
 
 Profile runs take all their settings from the config file, so they can't be
 combined with the options that describe one pairing — `--game`, `--cloud`,
@@ -249,11 +264,17 @@ GameKeeper.exe
 GameKeeper-data\
   config.json
   state\
+    <PC name>\
 ```
 
-This keeps a copy of the tool completely self-contained — drop the folder on
-a USB stick or another PC and it works unchanged — and puts the config
-somewhere you can actually find.
+This keeps a copy of the tool completely self-contained — carry it on a USB
+stick to another PC and the same profiles work there — and puts the config
+somewhere you can actually find. Sync state is kept per PC inside `state\`,
+under each computer's name, because it records what that PC last saw (see
+below). A PC's first portable run therefore starts with no baseline. That is
+safe, and it includes the first run after upgrading from `1.0.4` or earlier,
+whose state files sat directly in `state\` and are no longer read; you can
+delete them.
 
 **Default.** Without that folder, GameKeeper falls back to the per-user
 Windows locations:
@@ -269,7 +290,9 @@ the portable folder or both `--config` and `--state-dir`.
 
 **Explicit paths.** `--config <path>` and `--state-dir <path>` override either
 location independently and work in every mode, including alongside
-`--profile` and `--all`:
+`--profile` and `--all`. A config file named with `--config` must exist: a
+missing one stops the run with exit `1` rather than counting as "no
+profiles", so a typo can't make a scheduled `--all` sync nothing forever.
 
 ```
 GameKeeper --profile Witcher3 --config "D:\GameKeeper\config.json"
@@ -297,7 +320,7 @@ accept.
 | Code | Meaning |
 | --- | --- |
 | `0` | The sync completed. Also returned by `--version`. |
-| `1` | The sync could not be completed — a folder was missing or unusable (a file, or overlapping the other folder), a file was locked, the config file was invalid or could not be read, a profile was not found, or the mass-deletion guard refused the run. |
+| `1` | The sync could not be completed — a folder was missing or unusable (a file, or overlapping the other folder), a file was locked, the config file was invalid, could not be read, or was named with `--config` but missing, a profile was not found or its name was shared, a profile's folder used an unset token or was not a full path, or the mass-deletion guard refused the run. |
 | `2` | The command line was not usable. Also returned by `--help`. |
 
 **Config file.** The `profiles` array and its fields, the `%NAME%` token
