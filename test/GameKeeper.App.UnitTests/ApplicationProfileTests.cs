@@ -38,6 +38,66 @@ public sealed class ApplicationProfileTests
     private static SyncProfile Profile(string name, string game = GameRoot, string cloud = CloudRoot) =>
         new(name, game, cloud, SyncMode.Bidirectional, false, true, SyncOptions.Default.KeepBackups, [], []);
 
+    private static SyncProfile DeletingProfile(string name, string game = GameRoot, string cloud = CloudRoot) =>
+        new(name, game, cloud, SyncMode.SecondToFirst, true, true, SyncOptions.Default.KeepBackups, [], ["*.log"]);
+
+    // Every tracked file deleted: the preview the mass-deletion guard refuses.
+    private void PreviewAMassDeletionFor(string gameFolder)
+    {
+        _fileSystem.AddDirectory(CloudRoot);
+        _synchronizer
+            .Synchronize(gameFolder, Arg.Any<string>(), Arg.Is<SyncOptions>(o => o.DryRun))
+            .Returns(new SyncResult(
+                [.. Enumerable.Range(0, 5).Select(i => new SyncedFile($"gone{i}.sav", SyncAction.DeletedFromFirst))])
+            { TrackedFiles = 5 });
+    }
+
+    [Fact]
+    public void Should_SuggestAddingToTheSameCommand_When_ANamedProfileIsRefused()
+    {
+        _profileStore.LoadAll().Returns([DeletingProfile("Skyrim")]);
+        PreviewAMassDeletionFor(GameRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run(["--profile", "Skyrim"]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        string message = _error.ToString();
+        Assert.Contains("run the same command again with --dry-run added", message);
+        Assert.Contains("run it again with --force added", message);
+    }
+
+    [Fact]
+    public void Should_SuggestRunningThatProfileAlone_When_ItIsRefusedUnderAll()
+    {
+        // Forcing --all would force every profile, not just the one that was refused.
+        _profileStore.LoadAll().Returns([DeletingProfile("Witcher 3"), Profile("B", SecondGame, SecondCloud)]);
+        PreviewAMassDeletionFor(GameRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run(["--all"]);
+
+        Assert.Equal(Application.ErrorExitCode, exitCode);
+        string message = _error.ToString();
+        Assert.Contains("replace --all with --profile \"Witcher 3\" and add --dry-run", message);
+        Assert.Contains("replace --all with --profile \"Witcher 3\" and add --force", message);
+        Assert.DoesNotContain("same command", message);
+    }
+
+    [Fact]
+    public void Should_SuggestRunningThatProfileAlone_When_WarningUnderAllOnADryRun()
+    {
+        _profileStore.LoadAll().Returns([DeletingProfile("Witcher 3")]);
+        PreviewAMassDeletionFor(GameRoot);
+        Application application = CreateApplication();
+
+        application.Run(["--all", "--dry-run"]);
+
+        string message = _output.ToString();
+        Assert.Contains("replace --all with --profile \"Witcher 3\", drop --dry-run, and add --force", message);
+        Assert.DoesNotContain("same command", message);
+    }
+
     [Fact]
     public void Should_Throw_When_ProfileStoreIsNull()
     {

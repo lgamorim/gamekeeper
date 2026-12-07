@@ -116,7 +116,8 @@ The folders may be given positionally or by option (`--game value` or
   plus a name-by-name listing of every copy, deletion, conflict, and one-way
   skip — while touching nothing: no copies, no deletions, no backups, no
   folder creation, and the sync record is left unchanged. A `--delete
-  --dry-run` preview that would be refused for real warns instead of blocking.
+  --dry-run` preview that would be refused for real warns instead of blocking,
+  unless `--force` is also given.
 
 ## Backups and the safety net
 
@@ -136,7 +137,10 @@ The folders may be given positionally or by option (`--game value` or
   anything changes when it would delete at least 3 and more than half of the
   files the last sync was tracking — new files don't count — the signature of
   a reinstalled game, a changed drive letter, or a half-downloaded cloud
-  folder. `--force` proceeds anyway. Without `--force`, the real run may
+  folder. The refusal says how to go on: run the same command again with
+  `--dry-run` added to check, or with `--force` added to proceed anyway (under
+  `--all`, it names the one profile to run instead, since forcing `--all`
+  would force every profile). Without `--force`, the real run may
   delete no more than the preview found: if the folders change in between, it
   stops before deleting anything extra, records nothing, and exits with `1`.
 - Copies are staged next to the destination and swapped in with the source's

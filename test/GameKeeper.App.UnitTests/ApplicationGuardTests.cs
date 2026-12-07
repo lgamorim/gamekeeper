@@ -145,6 +145,22 @@ public sealed class ApplicationGuardTests
     }
 
     [Fact]
+    public void Should_SayWhatToAddRatherThanRebuildACommand_When_Refusing()
+    {
+        // A rebuilt command would drop whatever it failed to echo (here the mode and filter)
+        // and so suggest a broader forced run than the one refused.
+        SetupPreview(Preview(deletions: 50, untouched: 0));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--delete", "--mode", "up", "--include", @"Slot1\*"]);
+
+        string message = _error.ToString();
+        Assert.Contains("run the same command again with --dry-run added", message);
+        Assert.Contains("run it again with --force added", message);
+        Assert.DoesNotContain(CloudRoot, message);
+    }
+
+    [Fact]
     public void Should_WarnInsteadOfBlocking_When_ADryRunWouldBeRefused()
     {
         // A preview is already harmless; blocking it would hide the very information the user
@@ -159,6 +175,34 @@ public sealed class ApplicationGuardTests
         Assert.Equal(Application.SuccessExitCode, exitCode);
         Assert.Contains("--force", _output.ToString());
         Assert.Equal(string.Empty, _error.ToString());
+    }
+
+    [Fact]
+    public void Should_SayToDropTheDryRun_When_WarningThatARealRunWouldBeRefused()
+    {
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(Preview(deletions: 50, untouched: 0));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--delete", "--dry-run"]);
+
+        Assert.Contains("run the same command again without --dry-run and with --force added", _output.ToString());
+    }
+
+    [Fact]
+    public void Should_NotWarn_When_ADryRunAlreadyHasForce()
+    {
+        // With --force the real run would not be refused, so the warning would be false.
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(Preview(deletions: 50, untouched: 0));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, "--delete", "--force", "--dry-run"]);
+
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        Assert.DoesNotContain("would be refused", _output.ToString());
     }
 
     [Fact]

@@ -108,7 +108,7 @@ public sealed class Application
 
         // A successful, non-profile parse always resolves both folders (guaranteed by
         // CommandLineParseResult.Success), so neither is null at this point.
-        return RunSync(parsed.GameFolder!, parsed.CloudFolder!, options, parsed.Force);
+        return RunSync(parsed.GameFolder!, parsed.CloudFolder!, options, parsed.Force, profileUnderAll: null);
     }
 
     private int RunProfiles(CommandLineParseResult parsed)
@@ -175,10 +175,14 @@ public sealed class Application
             ExcludePatterns = profile.Exclude,
             DryRun = parsed.DryRun,
         };
-        return RunSync(profile.Game, profile.Cloud, options, parsed.Force);
+        return RunSync(
+            profile.Game, profile.Cloud, options, parsed.Force, parsed.RunAllProfiles ? profile.Name : null);
     }
 
-    private int RunSync(string gameFolder, string cloudFolder, SyncOptions options, bool force)
+    // profileUnderAll names the profile when it runs as part of --all, where advice to re-run
+    // "the same command" would act on every profile rather than the one being reported.
+    private int RunSync(
+        string gameFolder, string cloudFolder, SyncOptions options, bool force, string? profileUnderAll)
     {
         // The folder the run copies from must exist: a missing one is far more likely a typo or
         // an unplugged drive than an empty save. The folder it copies into may be missing - the
@@ -220,7 +224,7 @@ public sealed class Application
                     gameFolder, cloudFolder, options with { DryRun = true });
                 if (IsMassDeletion(preview))
                 {
-                    WriteMassDeletionRefusal(preview, gameFolder, cloudFolder);
+                    WriteMassDeletionRefusal(preview, profileUnderAll);
                     return ErrorExitCode;
                 }
 
@@ -231,10 +235,10 @@ public sealed class Application
             WriteSummary(gameFolder, cloudFolder, options.Mode, result, options.DryRun);
 
             // A preview is harmless in itself, but it is exactly when the user wants to know
-            // that the real run would be turned away.
-            if (options.DryRun && options.PropagateDeletions && IsMassDeletion(result))
+            // that the real run would be turned away - unless --force means it would not be.
+            if (options.DryRun && options.PropagateDeletions && !force && IsMassDeletion(result))
             {
-                WriteMassDeletionWarning(result);
+                WriteMassDeletionWarning(result, profileUnderAll);
             }
 
             return SuccessExitCode;
@@ -290,7 +294,7 @@ public sealed class Application
         return deletions >= MassDeleteFloor && deletions > result.TrackedFiles * MassDeleteShare;
     }
 
-    private void WriteMassDeletionRefusal(SyncResult preview, string gameFolder, string cloudFolder)
+    private void WriteMassDeletionRefusal(SyncResult preview, string? profileUnderAll)
     {
         _error.WriteLine(
             $"Refused: this run would delete {DeletionsIn(preview)} of the "
@@ -300,17 +304,32 @@ public sealed class Application
         _error.WriteLine("reinstalled, a drive letter changed, or your cloud folder has not finished");
         _error.WriteLine("downloading. Nothing has been changed.");
         _error.WriteLine();
-        _error.WriteLine($"  Check with:  GameKeeper \"{gameFolder}\" \"{cloudFolder}\" --delete --dry-run");
-        _error.WriteLine($"  Proceed:     GameKeeper \"{gameFolder}\" \"{cloudFolder}\" --delete --force");
+
+        // Saying what to add, rather than printing a rebuilt command, keeps every option the
+        // user gave - a rebuilt command would silently drop any it failed to echo, and paths
+        // would need quoting that differs between cmd and PowerShell.
+        if (profileUnderAll is null)
+        {
+            _error.WriteLine("To check what it would do, run the same command again with --dry-run added.");
+            _error.WriteLine("To go ahead anyway, run it again with --force added.");
+        }
+        else
+        {
+            string single = $"replace --all with --profile \"{profileUnderAll}\"";
+            _error.WriteLine($"To check what it would do, {single} and add --dry-run.");
+            _error.WriteLine($"To go ahead for this profile only, {single} and add --force.");
+        }
     }
 
-    private void WriteMassDeletionWarning(SyncResult preview)
+    private void WriteMassDeletionWarning(SyncResult preview, string? profileUnderAll)
     {
         _output.WriteLine();
         _output.WriteLine(
             $"Warning: a real run would be refused, because {DeletionsIn(preview)} of the "
             + $"{preview.TrackedFiles} tracked files would be deleted.");
-        _output.WriteLine("Re-run with --force if that is genuinely what you want.");
+        _output.WriteLine(profileUnderAll is null
+            ? "If that is genuinely what you want, run the same command again without --dry-run and with --force added."
+            : $"If that is genuinely what you want, replace --all with --profile \"{profileUnderAll}\", drop --dry-run, and add --force.");
     }
 
     private void WriteSummary(
