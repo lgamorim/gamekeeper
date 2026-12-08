@@ -216,6 +216,58 @@ public sealed class FolderSynchronizerBackupPruningTests
         Assert.Equal([NewBackup], BackupsIn(fileSystem, CloudBackups));
     }
 
+    [Fact]
+    public void Should_KeepAReadOnlyBackup_When_Pruning()
+    {
+        // A backup marked read-only is one the user chose to keep: it is neither deleted nor
+        // counted against the limit. Deleting it used to throw and end the run.
+        MockFileSystem fileSystem = WithExistingBackups(12);
+        MakeReadOnly(fileSystem, $@"{CloudBackups}\save.dat.20250101000001.bak");
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot, new SyncOptions { KeepBackups = 3 });
+
+        Assert.Equal(
+            ["save.dat.20250101000001.bak", "save.dat.20250101000011.bak", "save.dat.20250101000012.bak", NewBackup],
+            BackupsIn(fileSystem, CloudBackups));
+        Assert.Equal("game wins", fileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+    }
+
+    [Fact]
+    public void Should_CarryOnPruning_When_ABackupCannotBeDeleted()
+    {
+        // A backup another program holds open, such as a cloud client uploading it.
+        MockFileSystem fileSystem = WithExistingBackups(12);
+        fileSystem.GetFile($@"{CloudBackups}\save.dat.20250101000001.bak").AllowedFileShare = FileShare.None;
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot, new SyncOptions { KeepBackups = 3 });
+
+        Assert.Equal(
+            ["save.dat.20250101000001.bak", "save.dat.20250101000011.bak", "save.dat.20250101000012.bak", NewBackup],
+            BackupsIn(fileSystem, CloudBackups));
+        Assert.Equal("game wins", fileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+    }
+
+    [Fact]
+    public void Should_LeaveTheBackupAsItIs_When_TheSameVersionIsAlreadyBackedUpReadOnly()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "game wins", Newer);
+        WriteFile(fileSystem, @"C:\cloud\save.dat", "cloud loses", Older);
+        WriteFile(fileSystem, $@"{CloudBackups}\{NewBackup}", "cloud loses", Older);
+        MakeReadOnly(fileSystem, $@"{CloudBackups}\{NewBackup}");
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal([NewBackup], BackupsIn(fileSystem, CloudBackups));
+        Assert.Equal("game wins", fileSystem.File.ReadAllText(@"C:\cloud\save.dat"));
+    }
+
+    private static void MakeReadOnly(MockFileSystem fileSystem, string path) =>
+        fileSystem.File.SetAttributes(path, fileSystem.File.GetAttributes(path) | FileAttributes.ReadOnly);
+
     /// <summary>
     /// Sets up a conflict that backs up the cloud copy, with <paramref name="existing"/> older
     /// backups already sitting in the cloud backups folder.

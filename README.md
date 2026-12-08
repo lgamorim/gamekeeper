@@ -5,7 +5,7 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.6`. `1.0.0` shipped after a soak with real Steam
+> **Status:** stable — `1.0.7`. `1.0.0` shipped after a soak with real Steam
 > saves across three machines; the patch releases since close data-loss edge
 > cases and harden folder, config and profile handling found in a later code
 > review. The full surface: a sync engine (change-wins copying with a
@@ -105,6 +105,10 @@ The folders may be given positionally or by option (`--game value` or
 - A file on one side with the same name as a folder on the other can't be
   synced either way. The run syncs everything else and names the clash on
   every run until you rename one of the two.
+- Copies are written without the read-only flag, and a file that is read-only
+  is still replaced or deleted when the sync calls for it: whatever the run
+  destroys is backed up first, as always. The original keeps its flag until
+  then.
 
 ## Filters and dry-run
 
@@ -147,7 +151,10 @@ The folders may be given positionally or by option (`--game value` or
 - After each backup, only the newest 10 backups per file are kept (tune with
   `--keep-backups`; `0` keeps all), and the backup just written is always one
   of them. Only files matching GameKeeper's own backup naming are ever
-  pruned — the folder is otherwise yours.
+  pruned — the folder is otherwise yours. To keep a backup for good, mark it
+  read-only: pruning leaves it alone and doesn't count it. A backup that
+  can't be removed, say because another program has it open, is left for a
+  later run instead of stopping this one.
 - The backups folder is never synced.
 - A `--delete` run is previewed first (so it scans twice) and refused before
   anything changes when it would delete at least 3 and more than half of the

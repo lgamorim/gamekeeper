@@ -456,6 +456,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         Backup(options, victimRoot, relativePath, victim);
         if (!options.DryRun)
         {
+            ClearReadOnly(victim.FullPath);
             _fileSystem.File.Delete(victim.FullPath);
         }
 
@@ -486,9 +487,14 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         // A plain copy, not the staged one: a torn backup of an already-doomed file is
         // acceptable, and the backup tree is excluded from sync so a partial file there can
         // never propagate. The backup carries the victim's exact timestamp, which is how a
-        // later run recognizes it as a backup of the same version.
-        _fileSystem.File.Copy(victim.FullPath, backupPath, overwrite: true);
-        _fileSystem.File.SetLastWriteTimeUtc(backupPath, victim.LastWriteTimeUtc);
+        // later run recognizes it as a backup of the same version - and a backup of the same
+        // version is left as it is, which also spares one the user marked read-only.
+        if (!_fileSystem.File.Exists(backupPath))
+        {
+            _fileSystem.File.Copy(victim.FullPath, backupPath);
+            ClearReadOnly(backupPath);
+            _fileSystem.File.SetLastWriteTimeUtc(backupPath, victim.LastWriteTimeUtc);
+        }
 
         if (!string.IsNullOrEmpty(backupDirectory))
         {
@@ -523,7 +529,10 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
     /// <summary>
     /// Removes the oldest backups of one file once more than <paramref name="keep"/> exist,
     /// never the one just written: it is the only copy of what this run destroyed, even when
-    /// its stamp sorts below the others.
+    /// its stamp sorts below the others. A read-only backup is one the user chose to keep, so
+    /// it is neither removed nor counted. Pruning is housekeeping: a backup it cannot remove,
+    /// such as one another program holds open, is left for a later run rather than failing
+    /// this one.
     /// </summary>
     private void PruneBackups(string backupDirectory, string subject, int keep, string justWritten)
     {
@@ -537,6 +546,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             .. _fileSystem.Directory
                 .EnumerateFiles(backupDirectory, $"{subject}.*{BackupFileExtension}")
                 .Where(path => !PathComparer.Equals(path, justWritten))
+                .Where(path => !_fileSystem.File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
                 .Select(path => (Path: path, Stamp: StampOf(_fileSystem.Path.GetFileName(path), subject)))
                 // A name whose stamp cannot be read is not one of ours, so it is not ours to
                 // delete - the backups folder is the user's to keep other things in.
@@ -550,7 +560,13 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
 
         foreach (string path in stale)
         {
-            _fileSystem.File.Delete(path);
+            try
+            {
+                _fileSystem.File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -594,13 +610,35 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         try
         {
             _fileSystem.File.Copy(source.FullPath, stagingPath, overwrite: true);
+
+            // File.Copy carries a read-only source's flag over, and Windows refuses to
+            // replace or delete a read-only file, so the copy would block every later update.
+            ClearReadOnly(stagingPath);
             _fileSystem.File.SetLastWriteTimeUtc(stagingPath, source.LastWriteTimeUtc);
+
+            // A destination that is read-only already - left by an earlier version, or marked
+            // by the user - is replaced all the same: whatever this run destroys was backed
+            // up first, and a routine update replaces only the version last synced.
+            if (_fileSystem.File.Exists(destinationPath))
+            {
+                ClearReadOnly(destinationPath);
+            }
+
             _fileSystem.File.Move(stagingPath, destinationPath, overwrite: true);
         }
         catch
         {
             DiscardStagingFile(stagingPath);
             throw;
+        }
+    }
+
+    private void ClearReadOnly(string path)
+    {
+        FileAttributes attributes = _fileSystem.File.GetAttributes(path);
+        if (attributes.HasFlag(FileAttributes.ReadOnly))
+        {
+            _fileSystem.File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
         }
     }
 
