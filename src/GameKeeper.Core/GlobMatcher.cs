@@ -8,8 +8,8 @@ namespace GameKeeper.Core;
 /// characters, including directory separators) and <c>?</c> (exactly one character); everything
 /// else is matched literally. Matching is case-insensitive and treats <c>/</c> and <c>\</c> as
 /// the same separator, so a pattern written in either style matches Windows-style relative
-/// paths. Used to skip files the user does not want synced, such as logs, caches, and crash
-/// dumps.
+/// paths, and a trailing separator is ignored, so <c>Logs\</c> means the same as <c>Logs</c>.
+/// Used to skip files the user does not want synced, such as logs, caches, and crash dumps.
 /// </summary>
 public sealed class GlobMatcher
 {
@@ -51,7 +51,7 @@ public sealed class GlobMatcher
         // Fully anchored, so a pattern describes the whole relative path; '*' deliberately
         // crosses separators, which is what makes '*.log' catch nested logs.
         var builder = new StringBuilder("^");
-        foreach (char c in Normalize(pattern.Trim()))
+        foreach (char c in Normalize(pattern.Trim()).TrimEnd('/'))
         {
             builder.Append(c switch
             {

@@ -7,7 +7,9 @@ namespace GameKeeper.Core;
 /// <remarks>
 /// With no includes, everything is in scope except what the excludes remove. With includes,
 /// only matching files are in scope, and excludes still subtract from that, so the two compose
-/// as "of these, not those".
+/// as "of these, not those". An exclude that matches a folder leaves out everything inside it,
+/// so <c>Logs</c> excludes the Logs folder and its contents; an include names files only, as
+/// widening it to a folder's contents would widen what a sync with deletions can reach.
 /// </remarks>
 public sealed class PathFilter
 {
@@ -33,7 +35,7 @@ public sealed class PathFilter
         ArgumentNullException.ThrowIfNull(relativePath);
 
         // An exclude always wins, so a narrow include list can still have holes cut in it.
-        if (_exclude.IsMatch(relativePath))
+        if (IsExcluded(relativePath))
         {
             return false;
         }
@@ -52,6 +54,20 @@ public sealed class PathFilter
     public bool AllowsDirectory(string relativePath)
     {
         ArgumentNullException.ThrowIfNull(relativePath);
-        return !_exclude.IsMatch(relativePath);
+        return !IsExcluded(relativePath);
+    }
+
+    // The path itself or any folder it is in.
+    private bool IsExcluded(string relativePath)
+    {
+        for (string? path = relativePath; !string.IsNullOrEmpty(path); path = Path.GetDirectoryName(path))
+        {
+            if (_exclude.IsMatch(path))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

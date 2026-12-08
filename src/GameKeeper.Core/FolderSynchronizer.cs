@@ -89,9 +89,15 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
                 trackedFiles++;
             }
 
-            Reconciliation outcome = options.Mode == SyncMode.Bidirectional
-                ? ReconcileTwoWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions)
-                : ReconcileOneWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions);
+            // A file that cannot exist on the other side, because a folder there has its
+            // name, is neither copied nor deleted: either would fail, and a failure here used
+            // to end the run before the baseline was saved, every run. The path keeps its
+            // baseline record until the user renames one of the two.
+            Reconciliation outcome = IsNameClash(relativePath, first, second, firstRoot, secondRoot)
+                ? new Reconciliation(SyncAction.Blocked, false, baseEntry)
+                : options.Mode == SyncMode.Bidirectional
+                    ? ReconcileTwoWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions)
+                    : ReconcileOneWay(relativePath, first, second, baseEntry, firstRoot, secondRoot, options, deletions);
 
             if (outcome.Entry is not null)
             {
@@ -105,7 +111,18 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             }
         }
 
-        ReplicateEmptyDirectories(firstRoot, secondRoot, options, filter);
+        // A file outside today's filters is left alone, and so is its record: narrowing the
+        // filters for one run, even by mistake, must not lose what was last synced, or the next
+        // run would take a file deleted on one side for a new one on the other and copy it back.
+        newBaseline.AddRange(baseline.Files.Where(entry => IsExcludedFile(entry.RelativePath, filter)));
+
+        if (!options.DryRun)
+        {
+            RemoveFoldersEmptiedByDeletions(firstRoot, secondRoot, FoldersOf(outcomes, SyncAction.DeletedFromFirst));
+            RemoveFoldersEmptiedByDeletions(secondRoot, firstRoot, FoldersOf(outcomes, SyncAction.DeletedFromSecond));
+        }
+
+        FolderMirroring folders = ReplicateEmptyDirectories(firstRoot, secondRoot, options, filter, outcomes);
 
         // Saved once, at the end: a run that fails mid-copy records nothing, so rerunning it
         // is always safe. A dry run reports what would happen but must not disturb the
@@ -115,7 +132,45 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
             _stateStore.Save(firstRoot, secondRoot, new SyncManifest(newBaseline));
         }
 
-        return new SyncResult(outcomes) { TrackedFiles = trackedFiles };
+        return new SyncResult(outcomes)
+        {
+            TrackedFiles = trackedFiles,
+            FoldersCreatedInFirst = folders.IntoFirst.Created,
+            FoldersCreatedInSecond = folders.IntoSecond.Created,
+            FoldersBlockedInFirst = folders.IntoFirst.Blocked,
+            FoldersBlockedInSecond = folders.IntoSecond.Blocked,
+        };
+    }
+
+    private bool IsNameClash(string relativePath, LiveFile? first, LiveFile? second, string firstRoot, string secondRoot) =>
+        (first is not null && IsFileBlockedOn(secondRoot, relativePath))
+        || (second is not null && IsFileBlockedOn(firstRoot, relativePath));
+
+    // Whether a file at the relative path cannot exist under the root: a folder has its name,
+    // or a file has the name of one of its folders.
+    private bool IsFileBlockedOn(string root, string relativePath) =>
+        _fileSystem.Directory.Exists(_fileSystem.Path.Combine(root, relativePath))
+        || HasFileInAnyFolderOf(root, relativePath);
+
+    // Whether a folder at the relative path cannot exist under the root: a file has its name,
+    // or the name of one of its parent folders.
+    private bool IsFolderBlockedOn(string root, string relativePath) =>
+        _fileSystem.File.Exists(_fileSystem.Path.Combine(root, relativePath))
+        || HasFileInAnyFolderOf(root, relativePath);
+
+    private bool HasFileInAnyFolderOf(string root, string relativePath)
+    {
+        for (string? folder = _fileSystem.Path.GetDirectoryName(relativePath);
+            !string.IsNullOrEmpty(folder);
+            folder = _fileSystem.Path.GetDirectoryName(folder))
+        {
+            if (_fileSystem.File.Exists(_fileSystem.Path.Combine(root, folder)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private Reconciliation ReconcileTwoWay(
@@ -564,43 +619,148 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         }
     }
 
-    private void ReplicateEmptyDirectories(
+    private FolderMirroring ReplicateEmptyDirectories(
         string firstRoot,
         string secondRoot,
         SyncOptions options,
-        PathFilter filter)
+        PathFilter filter,
+        List<SyncedFile> outcomes)
     {
-        // Directory replication mutates the destination, so it is skipped on a dry run too.
-        if (!options.ReplicateEmptyDirectories || options.DryRun)
+        var none = new MirroredFolders([], []);
+        if (!options.ReplicateEmptyDirectories)
         {
-            return;
+            return new FolderMirroring(none, none);
         }
 
-        if (options.Mode is SyncMode.Bidirectional or SyncMode.FirstToSecond)
-        {
-            ReplicateDirectories(firstRoot, secondRoot, filter);
-        }
+        // A folder whose files this run deleted from one side, because the other side deleted
+        // them, was deleted on that other side: mirroring it back would undo the deletion.
+        MirroredFolders intoSecond = options.Mode is SyncMode.Bidirectional or SyncMode.FirstToSecond
+            ? ReplicateDirectories(
+                firstRoot,
+                secondRoot,
+                filter,
+                FoldersOf(outcomes, SyncAction.CopiedToSecond),
+                FoldersOf(outcomes, SyncAction.DeletedFromFirst),
+                options.DryRun)
+            : none;
+        MirroredFolders intoFirst = options.Mode is SyncMode.Bidirectional or SyncMode.SecondToFirst
+            ? ReplicateDirectories(
+                secondRoot,
+                firstRoot,
+                filter,
+                FoldersOf(outcomes, SyncAction.CopiedToFirst),
+                FoldersOf(outcomes, SyncAction.DeletedFromSecond),
+                options.DryRun)
+            : none;
+        return new FolderMirroring(intoFirst, intoSecond);
+    }
 
-        if (options.Mode is SyncMode.Bidirectional or SyncMode.SecondToFirst)
+    // A propagated deletion removes files, not the folders they were in, so a folder the
+    // other side deleted outright would be left behind here, empty. Such a folder is removed
+    // too - deepest first, so a parent emptied by its child's removal goes as well - unless
+    // the other side still has it, or it still holds something, such as an excluded file.
+    // A folder that cannot be removed is left: it is empty, so nothing is lost.
+    private void RemoveFoldersEmptiedByDeletions(string root, string otherRoot, HashSet<string> emptiedFolders)
+    {
+        foreach (string relativePath in emptiedFolders.OrderByDescending(path => path.Length))
         {
-            ReplicateDirectories(secondRoot, firstRoot, filter);
+            string folder = _fileSystem.Path.Combine(root, relativePath);
+            if (_fileSystem.Directory.Exists(_fileSystem.Path.Combine(otherRoot, relativePath))
+                || !_fileSystem.Directory.Exists(folder)
+                || _fileSystem.Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                continue;
+            }
+
+            try
+            {
+                _fileSystem.Directory.Delete(folder);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
-    // Despite the name, this walks every directory: non-empty ones already exist on the other
-    // side (created by the copies), so recreating them is a cheap no-op and only the empty
-    // ones are actually new. Directories never enter the baseline or the results.
-    private void ReplicateDirectories(string sourceRoot, string destinationRoot, PathFilter filter)
+    // Every folder holding a file the run acted on in the given way. After copies, such a
+    // folder exists on the destination, so it is not an empty folder to mirror; a dry run made
+    // no copies, so it needs telling. After deletions, it may have been emptied.
+    private HashSet<string> FoldersOf(List<SyncedFile> outcomes, SyncAction action)
     {
-        foreach (string directory in _fileSystem.Directory.EnumerateDirectories(
-            sourceRoot, "*", SearchOption.AllDirectories))
+        var folders = new HashSet<string>(PathComparer);
+        foreach (SyncedFile file in outcomes.Where(f => f.Action == action))
         {
-            string relativePath = _fileSystem.Path.GetRelativePath(sourceRoot, directory);
-            if (!IsExcludedDirectory(relativePath, filter))
+            for (string? folder = _fileSystem.Path.GetDirectoryName(file.RelativePath);
+                !string.IsNullOrEmpty(folder);
+                folder = _fileSystem.Path.GetDirectoryName(folder))
             {
-                _fileSystem.Directory.CreateDirectory(_fileSystem.Path.Combine(destinationRoot, relativePath));
+                folders.Add(folder);
             }
         }
+
+        return folders;
+    }
+
+    // Walks every folder, though only the ones missing from the destination - empty folders,
+    // as the copies made the rest - are new. The list is collected before anything is created,
+    // so the walk never meets its own output. Folders never enter the baseline. A dry run
+    // reports the same folders without creating them. A folder a file is in the way of is
+    // skipped and reported, with everything inside it: creating it would fail.
+    private MirroredFolders ReplicateDirectories(
+        string sourceRoot,
+        string destinationRoot,
+        PathFilter filter,
+        HashSet<string> filledByCopies,
+        HashSet<string> deletedAtDestination,
+        bool dryRun)
+    {
+        var created = new List<string>();
+        var blocked = new List<string>();
+
+        // A dry run touches nothing, so a root may not exist yet.
+        if (!_fileSystem.Directory.Exists(sourceRoot))
+        {
+            return new MirroredFolders(created, blocked);
+        }
+
+        string[] relativePaths =
+        [
+            .. _fileSystem.Directory.EnumerateDirectories(sourceRoot, "*", SearchOption.AllDirectories)
+                .Select(directory => _fileSystem.Path.GetRelativePath(sourceRoot, directory))
+                .Where(relativePath => !IsExcludedDirectory(relativePath, filter))
+                .OrderBy(relativePath => relativePath, PathComparer),
+        ];
+
+        foreach (string relativePath in relativePaths)
+        {
+            string destination = _fileSystem.Path.Combine(destinationRoot, relativePath);
+            if (filledByCopies.Contains(relativePath)
+                || deletedAtDestination.Contains(relativePath)
+                || _fileSystem.Directory.Exists(destination))
+            {
+                continue;
+            }
+
+            if (IsFolderBlockedOn(destinationRoot, relativePath))
+            {
+                // Path order puts a folder before its contents, so only the outermost is named.
+                if (!blocked.Any(outer => IsInside(relativePath, outer)))
+                {
+                    blocked.Add(relativePath);
+                }
+
+                continue;
+            }
+
+            if (!dryRun)
+            {
+                _fileSystem.Directory.CreateDirectory(destination);
+            }
+
+            created.Add(relativePath);
+        }
+
+        return new MirroredFolders(created, blocked);
     }
 
     // Compares the normalized roots as text, case-insensitively like Windows. Containment is
@@ -661,7 +821,7 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         {
             // The live folders are already filtered; only the baseline can still carry a path
             // that is excluded today, and such a path must not be reconciled - it would look
-            // deleted. Dropping it here also ages it out of the saved baseline.
+            // deleted. Its record is carried over unchanged instead (see Synchronize).
             if (!IsExcludedFile(entry.RelativePath, filter))
             {
                 paths.Add(entry.RelativePath);
@@ -715,6 +875,10 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
 
     /// <summary>One path's outcome: what was done and what the new baseline records for it.</summary>
     private readonly record struct Reconciliation(SyncAction Action, bool Conflict, FileState? Entry);
+
+    private readonly record struct MirroredFolders(IReadOnlyList<string> Created, IReadOnlyList<string> Blocked);
+
+    private readonly record struct FolderMirroring(MirroredFolders IntoFirst, MirroredFolders IntoSecond);
 
     /// <summary>Counts one run's deletions against its optional limit.</summary>
     private sealed class DeletionBudget(int? limit)

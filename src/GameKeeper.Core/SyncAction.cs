@@ -23,4 +23,11 @@ public enum SyncAction
     /// update, so nothing was copied.
     /// </summary>
     Skipped,
+
+    /// <summary>
+    /// The file cannot be synced because the other side has a folder of the same name, or a
+    /// file named like one of the file's folders, so nothing was copied or deleted. The user has
+    /// to rename one of the two.
+    /// </summary>
+    Blocked,
 }

@@ -109,6 +109,44 @@ public sealed class FolderSynchronizerIncludeTests
     }
 
     [Fact]
+    public void Should_KeepTheRecordOfAFileOutOfScope_When_ARunNarrowsTheFilters()
+    {
+        MockFileSystem fileSystem = GameWithMixedFiles();
+        var stateStore = new JsonSyncStateStore(fileSystem, StateDir);
+        var synchronizer = new FolderSynchronizer(fileSystem, stateStore);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+        int recorded = stateStore.Load(GameRoot, CloudRoot).Files.Count;
+
+        synchronizer.Synchronize(GameRoot, CloudRoot, new SyncOptions { IncludePatterns = ["matches-nothing"] });
+
+        Assert.Equal(recorded, stateStore.Load(GameRoot, CloudRoot).Files.Count);
+    }
+
+    [Fact]
+    public void Should_StillPropagateADeletion_When_AMistakenRunMatchedNothingInBetween()
+    {
+        // A run whose include matched nothing used to save an empty baseline, so the next,
+        // correct run saw the file the user had deleted as new on the cloud side and copied it
+        // back instead of deleting it.
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\a.sav", "a", Now);
+        WriteFile(fileSystem, @"C:\game\b.sav", "b", Now);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+        fileSystem.File.Delete(@"C:\game\b.sav");
+
+        synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { IncludePatterns = [@"C:\game\*.sav"], PropagateDeletions = true });
+        SyncResult corrected = synchronizer.Synchronize(
+            GameRoot, CloudRoot, new SyncOptions { IncludePatterns = ["*.sav"], PropagateDeletions = true });
+
+        Assert.Equal(1, corrected.DeletedFromSecond);
+        Assert.False(fileSystem.File.Exists(@"C:\game\b.sav"));
+        Assert.False(fileSystem.File.Exists(@"C:\cloud\b.sav"));
+    }
+
+    [Fact]
     public void Should_StillReplicateEmptyDirectories_When_AnIncludeIsSet()
     {
         // The trap: an include list names files, so no directory matches it. If includes were

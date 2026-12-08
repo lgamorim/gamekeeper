@@ -5,7 +5,7 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.5`. `1.0.0` shipped after a soak with real Steam
+> **Status:** stable — `1.0.6`. `1.0.0` shipped after a soak with real Steam
 > saves across three machines; the patch releases since close data-loss edge
 > cases and harden folder, config and profile handling found in a later code
 > review. The full surface: a sync engine (change-wins copying with a
@@ -67,7 +67,7 @@ The folders may be given positionally or by option (`--game value` or
 | `--keep-backups <n>` | Backups to keep per file (default 10; `0` keeps all). |
 | `--force` | Allow a run that would delete most tracked files. |
 | `-i, --include <glob>` | Sync only paths matching the glob (repeatable). Applies to files; folders follow `--exclude`. |
-| `-x, --exclude <glob>` | Skip paths matching the glob (repeatable), e.g. `--exclude *.log`. |
+| `-x, --exclude <glob>` | Skip paths matching the glob (repeatable), e.g. `--exclude *.log`; a folder's name skips everything in it. |
 | `-n, --dry-run` | Preview the actions without changing any files. |
 | `-p, --profile <name>` | Sync the named profile from the config file. |
 | `--all` | Sync every profile in the config file. |
@@ -98,27 +98,42 @@ The folders may be given positionally or by option (`--game value` or
   never a destination copy edited since the last sync.
 - Every deleted file is named in the run's output, not just counted.
 - Empty folders present on one side are recreated on the other, so the two
-  structures match exactly.
+  structures match exactly. A folder deleted with its files is not brought
+  back: with `--delete`, the other side's copy goes too once its files have
+  been deleted, unless it still holds something outside the sync, such as an
+  excluded file.
+- A file on one side with the same name as a folder on the other can't be
+  synced either way. The run syncs everything else and names the clash on
+  every run until you rename one of the two.
 
 ## Filters and dry-run
 
 - Globs use `*` (any run of characters, **including** folder separators — so
   `*.log` also catches `saves\x.log`) and `?` (exactly one character), matched
-  case-insensitively against the whole relative path; `/` and `\` are
-  interchangeable. To skip a folder and everything in it, use the `cache*`
-  form — `cache\*` matches its contents but not the folder itself.
+  case-insensitively against the whole relative path, from the top of the
+  folder; `/` and `\` are interchangeable, and a trailing one is ignored.
+  Patterns are paths inside the folders, so a full path such as
+  `C:\Game\*.sav` can never match, and GameKeeper warns if you give one.
+- To skip a folder and everything in it, exclude it by name: `--exclude cache`
+  (or `cache\`). That names the top-level `cache` folder; `*\cache` catches a
+  `cache` folder at any depth. Unlike `cache*`, neither catches a file such as
+  `cache.sav`.
 - `--include` is an allow-list: when set, only matching files sync, in both
   directions. `--exclude` subtracts from whatever is in scope and always wins.
-  Folders answer to excludes only (an include list names files).
+  Folders answer to excludes only (an include list names files, so naming a
+  folder there doesn't take in its contents). If no file in either folder
+  matches the include list, the run warns that nothing was synced.
 - A file that falls out of scope — newly excluded, or no longer matching the
   include list — is left alone on both sides, never treated as deleted, even
-  with `--delete` on.
+  with `--delete` on. GameKeeper also keeps its record of the file, so a run
+  with narrower filters (or a mistyped pattern) loses nothing: when the file
+  comes back into scope, it's compared against what was last synced.
 - `--dry-run` previews the full run: the same counts a real run would report,
-  plus a name-by-name listing of every copy, deletion, conflict, and one-way
-  skip — while touching nothing: no copies, no deletions, no backups, no
-  folder creation, and the sync record is left unchanged. A `--delete
-  --dry-run` preview that would be refused for real warns instead of blocking,
-  unless `--force` is also given.
+  plus a name-by-name listing of every copy, deletion, conflict, one-way skip,
+  and empty folder it would create — while touching nothing: no copies, no
+  deletions, no backups, no folder creation, and the sync record is left
+  unchanged. A `--delete --dry-run` preview that would be refused for real
+  warns instead of blocking, unless `--force` is also given.
 
 ## Backups and the safety net
 

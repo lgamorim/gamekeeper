@@ -46,6 +46,23 @@ public sealed class FolderSynchronizerExcludeTests
     }
 
     [Fact]
+    public void Should_LeaveOutAFolderAndItsContents_When_TheExcludeNamesIt()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\save.dat", "keep", T1);
+        WriteFile(fileSystem, @"C:\game\cache\data.bin", "noise", T1);
+        fileSystem.AddDirectory(@"C:\game\cache\empty");
+        WriteFile(fileSystem, @"C:\game\cache.sav", "a save, not the cache", T1);
+        var synchronizer = CreateSynchronizer(fileSystem);
+
+        synchronizer.Synchronize(GameRoot, CloudRoot, new SyncOptions { ExcludePatterns = ["cache"] });
+
+        Assert.True(fileSystem.File.Exists(@"C:\cloud\save.dat"));
+        Assert.True(fileSystem.File.Exists(@"C:\cloud\cache.sav"));
+        Assert.False(fileSystem.Directory.Exists(@"C:\cloud\cache"));
+    }
+
+    [Fact]
     public void Should_ApplyEveryPattern_When_SeveralAreGiven()
     {
         var fileSystem = new MockFileSystem();

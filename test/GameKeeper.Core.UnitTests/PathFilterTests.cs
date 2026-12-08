@@ -75,6 +75,55 @@ public sealed class PathFilterTests
         Assert.True(filter.AllowsDirectory("slots"));
     }
 
+    [Theory]
+    [InlineData("Logs")]
+    [InlineData(@"Logs\")]
+    [InlineData("Logs/")]
+    [InlineData("logs")]
+    public void Should_ExcludeEverythingInside_When_AnExcludeNamesAFolder(string pattern)
+    {
+        // The pattern matched only the folder's own path, so its files - the point of
+        // excluding it - still synced.
+        var filter = new PathFilter([], [pattern]);
+
+        Assert.False(filter.AllowsFile(@"Logs\a.txt"));
+        Assert.False(filter.AllowsFile(@"Logs\deep\b.txt"));
+        Assert.False(filter.AllowsDirectory("Logs"));
+        Assert.False(filter.AllowsDirectory(@"Logs\sub"));
+    }
+
+    [Theory]
+    [InlineData("Logs.txt")]
+    [InlineData("LogsArchive.sav")]
+    [InlineData(@"OtherLogs\a.txt")]
+    [InlineData(@"saves\Logs\a.txt")]    // the pattern names the top-level folder only
+    public void Should_LeaveOtherPathsAlone_When_AnExcludeNamesAFolder(string path)
+    {
+        var filter = new PathFilter([], ["Logs"]);
+
+        Assert.True(filter.AllowsFile(path));
+    }
+
+    [Fact]
+    public void Should_ExcludeTheFolderAtAnyDepth_When_ThePatternStartsWithAWildcard()
+    {
+        var filter = new PathFilter([], [@"*\Logs"]);
+
+        Assert.False(filter.AllowsFile(@"saves\Logs\a.txt"));
+        Assert.False(filter.AllowsFile(@"a\b\Logs\c\d.txt"));
+        Assert.True(filter.AllowsFile(@"saves\Logs.txt"));
+    }
+
+    [Fact]
+    public void Should_NotIncludeAFoldersContents_When_AnIncludeNamesTheFolder()
+    {
+        // Includes name files. Widening one to a folder's contents would widen what --delete
+        // can reach, so only excludes take a folder's contents with them.
+        var filter = new PathFilter(["slots"], []);
+
+        Assert.False(filter.AllowsFile(@"slots\a.sav"));
+    }
+
     [Fact]
     public void Should_IgnoreBlankPatterns_When_Constructed()
     {

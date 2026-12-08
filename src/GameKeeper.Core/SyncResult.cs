@@ -22,6 +22,30 @@ public sealed class SyncResult
     /// </summary>
     public int TrackedFiles { get; init; }
 
+    /// <summary>
+    /// The empty folders mirrored into the first folder (or that would be, on a dry run), as
+    /// relative paths in path order. Folders created to hold a copied file are not included.
+    /// </summary>
+    public IReadOnlyList<string> FoldersCreatedInFirst { get; init; } = [];
+
+    /// <summary>
+    /// The empty folders mirrored into the second folder (or that would be, on a dry run), as
+    /// relative paths in path order. Folders created to hold a copied file are not included.
+    /// </summary>
+    public IReadOnlyList<string> FoldersCreatedInSecond { get; init; } = [];
+
+    /// <summary>
+    /// The folders that could not be mirrored into the first folder because a file there has
+    /// the folder's name, or the name of one of its parent folders. Relative paths, in path order.
+    /// </summary>
+    public IReadOnlyList<string> FoldersBlockedInFirst { get; init; } = [];
+
+    /// <summary>
+    /// The folders that could not be mirrored into the second folder because a file there has
+    /// the folder's name, or the name of one of its parent folders. Relative paths, in path order.
+    /// </summary>
+    public IReadOnlyList<string> FoldersBlockedInSecond { get; init; } = [];
+
     /// <summary>How many files were copied into the second folder.</summary>
     public int CopiedToSecond => Files.Count(f => f.Action == SyncAction.CopiedToSecond);
 

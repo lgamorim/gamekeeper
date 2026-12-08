@@ -287,6 +287,8 @@ public sealed class Application
             return ErrorExitCode;
         }
 
+        WarnAboutFullPathPatterns(options);
+
         // A missing target folder is created by the engine: only after it has refused a pair
         // that overlaps, and inside the error handling below, so a folder that cannot be
         // created (an unplugged drive, say) fails this run cleanly rather than crashing it.
@@ -313,6 +315,14 @@ public sealed class Application
 
             SyncResult result = _synchronizer.Synchronize(gameFolder, cloudFolder, options);
             WriteSummary(gameFolder, cloudFolder, options.Mode, result, options.DryRun);
+
+            // An include list that matches nothing is almost always a mistyped pattern, and a
+            // run that quietly syncs nothing looks just like one with nothing to do.
+            if (options.IncludePatterns.Any(p => !string.IsNullOrWhiteSpace(p)) && result.Files.Count == 0)
+            {
+                _error.WriteLine(
+                    "Warning: no file in either folder matches the include patterns, so nothing was synced.");
+            }
 
             // A preview is harmless in itself, but it is exactly when the user wants to know
             // that the real run would be turned away - unless --force means it would not be.
@@ -372,6 +382,24 @@ public sealed class Application
     {
         int deletions = DeletionsIn(result);
         return deletions >= MassDeleteFloor && deletions > result.TrackedFiles * MassDeleteShare;
+    }
+
+    // Patterns are matched against paths inside the two folders, so one written as a full path
+    // can never match. Warned about rather than refused: the run still does what it always
+    // did, and a command line or config that worked before keeps working.
+    private void WarnAboutFullPathPatterns(SyncOptions options)
+    {
+        var patterns = options.IncludePatterns.Select(p => ("include", p))
+            .Concat(options.ExcludePatterns.Select(p => ("exclude", p)));
+        foreach ((string kind, string pattern) in patterns)
+        {
+            if (!string.IsNullOrWhiteSpace(pattern) && _fileSystem.Path.IsPathRooted(pattern.Trim()))
+            {
+                _error.WriteLine(
+                    $"Warning: the {kind} pattern '{pattern}' is a full path, but patterns are matched against "
+                    + @"paths inside the two folders, such as 'saves\*.sav', so it can never match.");
+            }
+        }
     }
 
     private void WriteMassDeletionRefusal(SyncResult preview, string? profileUnderAll)
@@ -458,11 +486,14 @@ public sealed class Application
         {
             WriteSection("Copied to cloud:", result, f => f.Action == SyncAction.CopiedToSecond && !f.Conflict);
             WriteSection("Copied to game:", result, f => f.Action == SyncAction.CopiedToFirst && !f.Conflict);
+            WriteList("Folders created in cloud:", result.FoldersCreatedInSecond);
+            WriteList("Folders created in game:", result.FoldersCreatedInFirst);
         }
 
         WriteSection("Deleted from cloud:", result, f => f.Action == SyncAction.DeletedFromSecond);
         WriteSection("Deleted from game:", result, f => f.Action == SyncAction.DeletedFromFirst);
         WriteConflicts(result, mode);
+        WriteNameClashes(result);
 
         if (dryRun && mode != SyncMode.Bidirectional)
         {
@@ -470,11 +501,13 @@ public sealed class Application
         }
     }
 
-    private void WriteSection(string heading, SyncResult result, Func<SyncedFile, bool> matches)
+    // The engine reports files in path order, so the listing needs no sorting of its own.
+    private void WriteSection(string heading, SyncResult result, Func<SyncedFile, bool> matches) =>
+        WriteList(heading, [.. result.Files.Where(matches).Select(f => f.RelativePath)]);
+
+    private void WriteList(string heading, IReadOnlyList<string> paths)
     {
-        // The engine reports files in path order, so the listing needs no sorting of its own.
-        string[] paths = [.. result.Files.Where(matches).Select(f => f.RelativePath)];
-        if (paths.Length == 0)
+        if (paths.Count == 0)
         {
             return;
         }
@@ -485,6 +518,21 @@ public sealed class Application
         {
             _output.WriteLine($"  {path}");
         }
+    }
+
+    // A file and a folder sharing a name, on either side, block both from syncing; the engine
+    // reports the file and the folder separately, and here each path is named once.
+    private void WriteNameClashes(SyncResult result)
+    {
+        string[] paths =
+        [
+            .. result.Files.Where(f => f.Action == SyncAction.Blocked).Select(f => f.RelativePath)
+                .Concat(result.FoldersBlockedInFirst)
+                .Concat(result.FoldersBlockedInSecond)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase),
+        ];
+        WriteList("Name clashes (a file on one side has the name of a folder on the other; rename one so both can sync):", paths);
     }
 
     private void WriteConflicts(SyncResult result, SyncMode mode)
@@ -549,7 +597,8 @@ public sealed class Application
         writer.WriteLine("  -i, --include <glob>      Sync only paths matching the glob (repeatable).");
         writer.WriteLine("                            Applies to files; folders follow --exclude.");
         writer.WriteLine("  -x, --exclude <glob>      Skip paths matching the glob (repeatable), e.g.");
-        writer.WriteLine("                            --exclude *.log. '*' and '?' are wildcards.");
+        writer.WriteLine("                            --exclude *.log. '*' and '?' are wildcards;");
+        writer.WriteLine("                            a folder's name skips everything in it.");
         writer.WriteLine("  -n, --dry-run             Preview the actions without changing any files.");
         writer.WriteLine("  -p, --profile <name>      Sync the named profile from the config file.");
         writer.WriteLine("      --all                 Sync every profile in the config file.");

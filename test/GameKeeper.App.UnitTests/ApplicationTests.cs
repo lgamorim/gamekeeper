@@ -530,6 +530,123 @@ public sealed class ApplicationTests
     }
 
     [Fact]
+    public void Should_NameTheFoldersItWouldCreate_When_RunIsDry()
+    {
+        // A preview that left out the folders mirroring creates would not show the whole run.
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult([])
+            {
+                FoldersCreatedInSecond = ["screenshots", @"mods\empty"],
+                FoldersCreatedInFirst = ["photos"],
+            });
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, "--dry-run"]);
+
+        string output = _output.ToString();
+        Assert.Contains("Folders created in cloud:" + Environment.NewLine + "  screenshots" + Environment.NewLine + @"  mods\empty", output);
+        Assert.Contains("Folders created in game:" + Environment.NewLine + "  photos", output);
+    }
+
+    [Fact]
+    public void Should_NameEachNameClashOnce_When_AFileAndAFolderShareAName()
+    {
+        // Only the user can resolve a clash, so it is named on every run, like a conflict.
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult(
+            [
+                new SyncedFile("X", SyncAction.Blocked),
+                new SyncedFile(@"X\a.sav", SyncAction.Blocked),
+                new SyncedFile("fine.sav", SyncAction.CopiedToSecond),
+            ])
+            {
+                FoldersBlockedInSecond = ["X"],
+                FoldersBlockedInFirst = ["Y"],
+            });
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot]);
+
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        string output = _output.ToString();
+        Assert.Contains("Name clashes", output);
+        Assert.Contains("rename", output);
+        string nl = Environment.NewLine;
+        Assert.Contains($"{nl}  X{nl}  X\\a.sav{nl}  Y{nl}", output);
+        Assert.DoesNotContain("fine.sav", output);
+    }
+
+    [Theory]
+    [InlineData("--include", @"C:\Game\*.sav")]
+    [InlineData("--exclude", @"\logs")]
+    [InlineData("--exclude", "/logs")]
+    public void Should_WarnThatItCanNeverMatch_When_APatternIsAFullPath(string option, string pattern)
+    {
+        // Patterns are matched against paths inside the folders, so a full path matches nothing.
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult([new SyncedFile("a.sav", SyncAction.None)]));
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, option, pattern]);
+
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        string message = _error.ToString();
+        Assert.Contains("Warning:", message);
+        Assert.Contains($"'{pattern}'", message);
+        Assert.Contains("full path", message);
+    }
+
+    [Fact]
+    public void Should_WarnThatNothingWasSynced_When_TheIncludeListMatchesNothing()
+    {
+        _fileSystem.AddDirectory(GameRoot);
+        Application application = CreateApplication();
+
+        int exitCode = application.Run([GameRoot, CloudRoot, "--include", "*.sav"]);
+
+        Assert.Equal(Application.SuccessExitCode, exitCode);
+        Assert.Contains("Warning:", _error.ToString());
+        Assert.Contains("matches the include patterns", _error.ToString());
+    }
+
+    [Theory]
+    [InlineData("--include", "*.sav")]      // something matched
+    [InlineData("--exclude", "*.log")]      // no include list to match
+    public void Should_NotWarn_When_ThePatternsAreFine(string option, string pattern)
+    {
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult([new SyncedFile("a.sav", SyncAction.CopiedToSecond)]));
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot, option, pattern]);
+
+        Assert.Empty(_error.ToString());
+    }
+
+    [Fact]
+    public void Should_NotNameMirroredFolders_When_RunIsReal()
+    {
+        // Like routine copies, these are routine: a real run names only what may need acting on.
+        _fileSystem.AddDirectory(GameRoot);
+        _synchronizer
+            .Synchronize(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SyncOptions?>())
+            .Returns(new SyncResult([]) { FoldersCreatedInSecond = ["screenshots"] });
+        Application application = CreateApplication();
+
+        application.Run([GameRoot, CloudRoot]);
+
+        Assert.DoesNotContain("screenshots", _output.ToString());
+    }
+
+    [Fact]
     public void Should_NotNameRoutineCopies_When_RunIsReal()
     {
         // The counts still report them, and --dry-run still lists them; a real run names only
