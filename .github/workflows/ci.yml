@@ -5,8 +5,11 @@ on:
     branches:
       - master
       - 'feature/**'
+    # Version tags only - v1.2.3 or a pre-release such as v1.2.3-rc.1 - so a stray tag
+    # like vtest never reaches the release job.
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
 
 concurrency:
@@ -35,12 +38,17 @@ jobs:
 
   release:
     # Produce a self-contained, single-file Windows executable. Runs on version tags
-    # (v*) to cut a release, and can be triggered manually to smoke-test the artifact.
+    # to cut a release, and can be triggered manually to smoke-test the artifact.
     needs: build-and-test
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      # Only pushing a tag cuts a release. A manual run started on a tag has the same
+      # ref, so the ref alone must not decide: that run would replace the published
+      # executable when it only promises to rehearse the build.
+      CUTS_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
 
     steps:
       - uses: actions/checkout@v7
@@ -48,6 +56,31 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+
+      # The release notes are the annotated tag's changelog-style body, so a
+      # lightweight tag - whose "notes" would silently fall back to the commit
+      # message - must not cut a release. Checked before the build, so a bad tag
+      # fails fast.
+      - name: Verify the tag is annotated
+        if: env.CUTS_RELEASE == 'true'
+        shell: bash
+        run: |
+          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" != "tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not annotated; release notes come from the tag body."
+            exit 1
+          fi
+
+      # The executable reports <Version> from Directory.Build.props, so a tag that
+      # disagrees with it would publish a download claiming the wrong version.
+      - name: Verify the tag matches the version
+        if: env.CUTS_RELEASE == 'true'
+        shell: bash
+        run: |
+          version="$(dotnet msbuild src/GameKeeper.App/GameKeeper.App.csproj -getProperty:Version | tr -d '\r')"
+          if [ "$GITHUB_REF_NAME" != "v${version}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match <Version> ${version}; the tag must be v${version}."
+            exit 1
+          fi
 
       - name: Publish self-contained executable
         run: >
@@ -65,18 +98,6 @@ jobs:
         shell: bash
         run: mv publish/GameKeeper.App.exe publish/GameKeeper.exe
 
-      # The release notes are the annotated tag's changelog-style body, so a
-      # lightweight tag - whose "notes" would silently fall back to the commit
-      # message - must not cut a release. Only needed on version-tag builds.
-      - name: Verify the tag is annotated
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" != "tag" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME is not annotated; release notes come from the tag body."
-            exit 1
-          fi
-
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -85,7 +106,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach executable to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.CUTS_RELEASE == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,11 +121,18 @@ jobs:
             *-*) extra+=(--prerelease) ;;
           esac
 
+          # A published release is never changed after the fact, so its download stays
+          # the build its notes describe. Re-running this job for a tag that already has
+          # a release fails here; delete the release first to cut it again.
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            echo "::error::Release ${GITHUB_REF_NAME} already exists; delete it first to cut it again."
+            exit 1
+          fi
+
           # The title strips the leading 'v' so the heading reads "GameKeeper 1.0.0"
           # beside the v1.0.0 tag. The notes are the annotated tag's body, which the
-          # checkout provides. The upload fallback only adds an asset, so it takes no title.
+          # checkout provides. No fallback: if this fails, its own error is the one shown.
           gh release create "${GITHUB_REF_NAME}" publish/GameKeeper.exe \
             --title "GameKeeper ${version}" \
             "${extra[@]}" \
-            --notes-from-tag --verify-tag \
-            || gh release upload "${GITHUB_REF_NAME}" publish/GameKeeper.exe --clobber
+            --notes-from-tag --verify-tag

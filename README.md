@@ -5,7 +5,7 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.7`. `1.0.0` shipped after a soak with real Steam
+> **Status:** stable — `1.0.8`. `1.0.0` shipped after a soak with real Steam
 > saves across three machines; the patch releases since close data-loss edge
 > cases and harden folder, config and profile handling found in a later code
 > review. The full surface: a sync engine (change-wins copying with a
