@@ -32,6 +32,35 @@ public sealed class GlobMatcherTests
     }
 
     [Theory]
+    [InlineData("save(1).sav", "save(1).sav")]
+    [InlineData("[slot].sav", "[slot].sav")]
+    [InlineData("a+b.sav", "a+b.sav")]
+    [InlineData("^$.sav", "^$.sav")]
+    [InlineData("x{2}.sav", "x{2}.sav")]
+    [InlineData("a|b.sav", "a|b.sav")]
+    [InlineData(@"saves (old)\*.sav", @"saves (old)\slot1.sav")]
+    public void Should_MatchLiterally_When_PatternHasRegexCharacters(string pattern, string path)
+    {
+        var matcher = new GlobMatcher([pattern]);
+
+        Assert.True(matcher.IsMatch(path));
+    }
+
+    [Theory]
+    [InlineData("save(1).sav", "save1.sav")]  // not a group
+    [InlineData("[slot].sav", "s.sav")]       // not a character class
+    [InlineData("a+b.sav", "aab.sav")]        // not a quantifier
+    [InlineData("x{2}.sav", "xx.sav")]        // not a repeat count
+    [InlineData("save.sav", "saveXsav")]      // '.' is not any character
+    [InlineData("a|b.sav", "a")]              // not an alternation
+    public void Should_NotMatch_When_OnlyARegexReadingOfThePatternWouldMatch(string pattern, string path)
+    {
+        var matcher = new GlobMatcher([pattern]);
+
+        Assert.False(matcher.IsMatch(path));
+    }
+
+    [Theory]
     [InlineData("*.LOG", "game.log")]
     [InlineData("*.log", "GAME.LOG")]
     public void Should_Match_When_OnlyTheCaseDiffers(string pattern, string path)

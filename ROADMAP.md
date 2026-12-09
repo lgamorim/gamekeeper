@@ -30,14 +30,14 @@ complete, per this repo's workflow rules.
    (refuse a run deleting more than half of tracked files, `--force` to
    override).
 5. **Filters + dry-run** — `--include`/`--exclude` glob patterns, empty-folder
-   mirroring, and a full `--dry-run` preview. Tag **`1.0.0-beta.1`**.
+   mirroring, and a full `--dry-run` preview. Tag **`v1.0.0-beta.1`**.
 6. **Profiles + config** — `config.json` with a `profiles` array, `%NAME%`
    environment-token expansion in paths, `--profile`/`--all`,
    `--config`/`--state-dir` overrides, and portable mode (`GameKeeper-data`
    next to the exe) with `%APPDATA%\GameKeeper` /
    `%LOCALAPPDATA%\GameKeeper` fallback.
 7. **Release engineering** — version and commit stamping, tag-driven release
-   job, user documentation. Tag **`1.0.0-rc.1`**.
+   job, user documentation. Tag **`v1.0.0-rc.1`**.
 
 ## To 1.0.0
 

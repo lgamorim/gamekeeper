@@ -24,10 +24,12 @@ indent_size = 4
 # File-scoped namespaces.
 csharp_style_namespace_declarations = file_scoped:warning
 
-# 'var' when the type is apparent.
-csharp_style_var_when_type_is_apparent = true:suggestion
+# 'var' when the type is apparent. The build reads IDE0007's own severity, not the option's
+# suffix, so both are set.
+csharp_style_var_when_type_is_apparent = true:warning
 csharp_style_var_for_built_in_types = false:silent
 csharp_style_var_elsewhere = false:silent
+dotnet_diagnostic.IDE0007.severity = warning
 
 # Prefer pattern matching over type checks/casts.
 csharp_style_pattern_matching_over_is_with_cast_check = true:warning
@@ -47,6 +49,10 @@ dotnet_diagnostic.IDE0005.severity = warning
 
 # --- Naming rules ------------------------------------------------------------------------------
 
+# The rules below set a severity each, but the build reports them only through IDE1006, so a
+# misnamed member compiled until this was set.
+dotnet_diagnostic.IDE1006.severity = warning
+
 # Interfaces are PascalCase with an 'I' prefix.
 dotnet_naming_rule.interfaces_start_with_i.severity = warning
 dotnet_naming_rule.interfaces_start_with_i.symbols = interface_symbols
@@ -63,6 +69,17 @@ dotnet_naming_rule.types_are_pascal_case.style = pascal_case
 dotnet_naming_symbols.type_symbols.applicable_kinds = class, struct, enum, delegate
 dotnet_naming_symbols.type_symbols.applicable_accessibilities = *
 dotnet_naming_style.pascal_case.capitalization = pascal_case
+
+# Async methods are PascalCase ending in 'Async'. Listed before the member rule below so an
+# async method is matched here, not there.
+dotnet_naming_rule.async_methods_end_in_async.severity = warning
+dotnet_naming_rule.async_methods_end_in_async.symbols = async_method_symbols
+dotnet_naming_rule.async_methods_end_in_async.style = async_suffixed_pascal_case
+dotnet_naming_symbols.async_method_symbols.applicable_kinds = method
+dotnet_naming_symbols.async_method_symbols.applicable_accessibilities = *
+dotnet_naming_symbols.async_method_symbols.required_modifiers = async
+dotnet_naming_style.async_suffixed_pascal_case.capitalization = pascal_case
+dotnet_naming_style.async_suffixed_pascal_case.required_suffix = Async
 
 dotnet_naming_rule.members_are_pascal_case.severity = warning
 dotnet_naming_rule.members_are_pascal_case.symbols = member_symbols

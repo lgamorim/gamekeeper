@@ -70,6 +70,13 @@ public sealed record CommandLineParseResult
     /// <summary>Whether the run targets configured profiles rather than explicit folders.</summary>
     public bool UsesProfiles => ProfileName is not null || RunAllProfiles;
 
+    // Only the factories build a result, so a successful one always comes from Success and
+    // carries both folders - the guarantee Application relies on when it reads them. A public
+    // constructor would let 'new CommandLineParseResult()' pass for a success with neither.
+    private CommandLineParseResult()
+    {
+    }
+
     /// <summary>Creates a result indicating that help was requested.</summary>
     public static CommandLineParseResult Help() =>
         new() { HelpRequested = true };

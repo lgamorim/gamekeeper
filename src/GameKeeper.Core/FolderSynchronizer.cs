@@ -186,6 +186,9 @@ public sealed class FolderSynchronizer : IFolderSynchronizer
         Change firstChange = Classify(first, baseEntry, baseEntry?.FirstWriteTimeUtc, options.TimestampTolerance);
         Change secondChange = Classify(second, baseEntry, baseEntry?.SecondWriteTimeUtc, options.TimestampTolerance);
 
+        // Every '!' below is safe: Classify returns Created, Modified or Unchanged only for a
+        // live file, and each arm reads only the sides whose change is one of those - the
+        // compiler cannot see that link between the change and the value.
         return (firstChange, secondChange) switch
         {
             (Change.Created, Change.Absent) =>

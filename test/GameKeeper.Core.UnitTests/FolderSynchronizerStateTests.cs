@@ -21,6 +21,26 @@ public sealed class FolderSynchronizerStateTests
     private static readonly DateTime T3 = new(2026, 1, 1, 11, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void Should_CopyTheEditToTheGame_When_OnlyTheCloudChangedSinceTheLastSync()
+    {
+        var fileSystem = new MockFileSystem();
+        WriteFile(fileSystem, @"C:\game\a.dat", "v1", T1);
+        fileSystem.AddDirectory(CloudRoot);
+        var synchronizer = CreateSynchronizer(fileSystem);
+        synchronizer.Synchronize(GameRoot, CloudRoot);
+        WriteFile(fileSystem, @"C:\cloud\a.dat", "v2 from the cloud", T2);
+
+        SyncResult result = synchronizer.Synchronize(GameRoot, CloudRoot);
+
+        Assert.Equal(1, result.CopiedToFirst);
+        Assert.Equal(0, result.CopiedToSecond);
+        Assert.Equal(0, result.Conflicts);
+        Assert.Equal("v2 from the cloud", fileSystem.File.ReadAllText(@"C:\game\a.dat"));
+        // A routine update replaces only the version last synced, so nothing is backed up.
+        Assert.False(fileSystem.Directory.Exists($@"{GameRoot}\{BackupsFolder}"));
+    }
+
+    [Fact]
     public void Should_CopyBothWaysAndWriteTheManifest_When_FirstSyncRuns()
     {
         var fileSystem = new MockFileSystem();
