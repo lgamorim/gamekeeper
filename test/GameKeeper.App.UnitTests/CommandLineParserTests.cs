@@ -100,6 +100,26 @@ public sealed class CommandLineParserTests
 
         Assert.True(result.HasError);
         Assert.Contains("Unknown option: --bogus", result.ErrorMessage);
+        Assert.DoesNotContain(@".\", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_SuggestHowToNameTheFolder_When_AFolderStartsWithADash()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["-Saves", @"C:\cloud"]);
+
+        Assert.True(result.HasError);
+        Assert.StartsWith("Unknown option: -Saves.", result.ErrorMessage);
+        Assert.Contains(@"If -Saves is a folder, give it as .\-Saves or as a full path.", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_AcceptTheFolder_When_ADashFolderIsGivenRelativeToTheCurrentOne()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([@".\-Saves", @"C:\cloud"]);
+
+        Assert.False(result.HasError);
+        Assert.Equal(@".\-Saves", result.GameFolder);
     }
 
     [Theory]
@@ -124,6 +144,33 @@ public sealed class CommandLineParserTests
 
         Assert.True(result.HasError);
         Assert.Contains("Missing value for --cloud", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void Should_ExplainTheTrailingBackslash_When_AQuotedFolderSwallowedTheNextArgument()
+    {
+        // What Windows passes for "C:\Saved Games\" D:\Cloud, as PowerShell tab completion
+        // writes it: '\"' is a literal quote, so both folders arrive as one argument.
+        CommandLineParseResult result = CommandLineParser.Parse([@"C:\Saved Games"" D:\Cloud"]);
+
+        Assert.True(result.HasError);
+        Assert.Contains(@"The folder argument contains a quote (""): C:\Saved Games"" D:\Cloud.", result.ErrorMessage);
+        Assert.Contains("trailing backslash", result.ErrorMessage);
+        Assert.DoesNotContain("are required", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("game folder", "--game", @"C:\Saves"" --cloud", @"D:\Cloud")]
+    [InlineData("game folder", @"--game=C:\Saves"" D:\Cloud")]
+    [InlineData("cloud folder", @"C:\game", "-c", @"D:\Cloud"" --dry-run")]
+    [InlineData("config path", "--config", @"D:\gk\config.json"" --all")]
+    [InlineData("state directory", @"C:\game", @"C:\cloud", "--state-dir", @"D:\state"" --dry-run")]
+    public void Should_RefuseTheValue_When_APathOptionContainsAQuote(string label, params string[] args)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(args);
+
+        Assert.True(result.HasError);
+        Assert.StartsWith($@"The {label} contains a quote ("")", result.ErrorMessage);
     }
 
     [Theory]

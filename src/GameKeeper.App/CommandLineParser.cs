@@ -84,6 +84,11 @@ public static class CommandLineParser
                     return CommandLineParseResult.Failure("The game folder was specified more than once.");
                 }
 
+                if (QuoteProblem("game folder", value) is { } quoteProblem)
+                {
+                    return CommandLineParseResult.Failure(quoteProblem);
+                }
+
                 game = value;
             }
             else if (TryMatchOption(token, CloudNames, out string? inlineCloud))
@@ -96,6 +101,11 @@ public static class CommandLineParser
                 if (cloud is not null)
                 {
                     return CommandLineParseResult.Failure("The cloud folder was specified more than once.");
+                }
+
+                if (QuoteProblem("cloud folder", value) is { } quoteProblem)
+                {
+                    return CommandLineParseResult.Failure(quoteProblem);
                 }
 
                 cloud = value;
@@ -167,6 +177,11 @@ public static class CommandLineParser
                     return CommandLineParseResult.Failure("The config path was specified more than once.");
                 }
 
+                if (QuoteProblem("config path", value) is { } quoteProblem)
+                {
+                    return CommandLineParseResult.Failure(quoteProblem);
+                }
+
                 configPath = value;
             }
             else if (TryMatchOption(token, StateDirectoryNames, out string? inlineState))
@@ -179,6 +194,11 @@ public static class CommandLineParser
                 if (stateDirectory is not null)
                 {
                     return CommandLineParseResult.Failure("The state directory was specified more than once.");
+                }
+
+                if (QuoteProblem("state directory", value) is { } quoteProblem)
+                {
+                    return CommandLineParseResult.Failure(quoteProblem);
                 }
 
                 stateDirectory = value;
@@ -223,9 +243,20 @@ public static class CommandLineParser
 
                 keepBackups = parsedKeep;
             }
-            else if (token.StartsWith('-'))
+            else if (token.StartsWith("--", StringComparison.Ordinal))
             {
                 return CommandLineParseResult.Failure($"Unknown option: {token}");
+            }
+            else if (token.StartsWith('-'))
+            {
+                // Only a relative folder can start with a dash, and it is taken for an option;
+                // naming it from the current folder keeps the dash out of first place.
+                return CommandLineParseResult.Failure(
+                    $@"Unknown option: {token}. If {token} is a folder, give it as .\{token} or as a full path.");
+            }
+            else if (QuoteProblem("folder argument", token) is { } quoteProblem)
+            {
+                return CommandLineParseResult.Failure(quoteProblem);
             }
             else
             {
@@ -316,6 +347,17 @@ public static class CommandLineParser
 
         return CommandLineParseResult.Success(game, cloud, mode ?? SyncMode.Bidirectional, propagateDeletions);
     }
+
+    // A Windows path can't contain a quote, so one inside a path value always means a trailing
+    // backslash escaped the closing quote: Windows reads "C:\Saved Games\" as C:\Saved Games"
+    // and joins the next argument on, which used to surface as a missing-folder error or a
+    // swallowed option.
+    private static string? QuoteProblem(string label, string value) =>
+        value.Contains('"')
+            ? $"The {label} contains a quote (\"): {value}. A backslash just before a closing quote, "
+                + "as in \"C:\\Saved Games\\\", makes Windows read \\\" as a literal quote and join the "
+                + "next argument onto this one. Drop the trailing backslash, or double it."
+            : null;
 
     private static bool TryParseMode(string value, out SyncMode mode)
     {

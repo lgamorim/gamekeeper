@@ -96,6 +96,20 @@ public sealed class JsonSyncStateStoreTests
     }
 
     [Fact]
+    public void Should_Throw_When_TheManifestCannotBeRead()
+    {
+        // Unlike a corrupt manifest, an unreadable one says nothing about what was synced, and
+        // treating it as no baseline would make deleted files come back; the app reports it.
+        var fileSystem = new MockFileSystem();
+        var store = new JsonSyncStateStore(fileSystem, StateDir);
+        store.Save(GameRoot, CloudRoot, new SyncManifest([]));
+        string manifest = Assert.Single(fileSystem.Directory.EnumerateFiles(StateDir));
+        fileSystem.GetFile(manifest).AllowedFileShare = FileShare.None;
+
+        Assert.ThrowsAny<IOException>(() => store.Load(GameRoot, CloudRoot));
+    }
+
+    [Fact]
     public void Should_ReturnEmpty_When_TheManifestIsCorrupt()
     {
         var fileSystem = new MockFileSystem();

@@ -5,7 +5,7 @@ a cloud-synced folder in sync: two-way by default with the newer copy winning,
 additive unless deletions are explicitly enabled, and with anything destructive
 backed up first.
 
-> **Status:** stable — `1.0.9`. `1.0.0` shipped after a soak with real Steam
+> **Status:** stable — `1.0.10`. `1.0.0` shipped after a soak with real Steam
 > saves across three machines; the patch releases since close data-loss edge
 > cases and harden folder, config and profile handling found in a later code
 > review. The full surface: a sync engine (change-wins copying with a
@@ -56,6 +56,15 @@ GameKeeper --all [--dry-run]
 The folders may be given positionally or by option (`--game value` or
 `--game=value` syntax), in any order — or a run can name a saved
 [profile](#profiles) instead.
+
+Two quirks of the Windows command line:
+
+- Don't end a quoted folder with a backslash: Windows reads the `\"` in
+  `"C:\Saved Games\"` as a literal quote and joins the next argument on.
+  Write `"C:\Saved Games"` instead (PowerShell's tab completion adds the
+  backslash). GameKeeper spots the stray quote and says so.
+- A folder whose name starts with a dash is taken for an option. Give it as
+  `.\-Saves` or as a full path.
 
 | Option | Description |
 | --- | --- |
